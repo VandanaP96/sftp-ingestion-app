@@ -45,9 +45,9 @@ namespace Meduit.ShareNormalizer
                     case "outputRoot": if (val.Length > 0) cfg.OutputRoot = val; break;
                     case "fileListPath": if (val.Length > 0) cfg.FileListPath = val; break;
                     case "minYear": int my; if (int.TryParse(val, out my)) cfg.MinYear = my; break;
-                    case "clientMatchContains": cfg.ClientMatchContains = ParseBool(val, cfg.ClientMatchContains); break;
                     case "yearSource": cfg.YearFromModified = ParseYearSource(val, cfg.YearFromModified); break;
                     case "skipFolderNames": cfg.SkipFolderNames = SplitList(val, cfg.SkipFolderNames); break;
+                    case "includeFolderNames": cfg.IncludeFolderNames = SplitList(val, cfg.IncludeFolderNames); break;
                     case "outputFileMarkers": cfg.OutputFileMarkers = SplitList(val, cfg.OutputFileMarkers); break;
                     case "excludeFilePatterns": cfg.ExcludeFilePatterns = val.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0).ToList(); break;
                     case "dataExtensions": cfg.DataExtensions = SplitList(val, cfg.DataExtensions); break;
@@ -109,7 +109,33 @@ case "maxSnowCliProcesses":
     int maxCli;
     if (int.TryParse(val, out maxCli))
         cfg.MaxSnowCliProcesses = maxCli;
-    break;    
+    break;
+
+
+                    case "RetryMaxAttempts":
+                        int retryAttempts;
+                        if (int.TryParse(val, out retryAttempts))
+                        {
+                            cfg.RetryMaxAttempts = retryAttempts;
+                        }
+                        break;
+
+                    case "RetryDelayMilliseconds":
+                        int retryDelay;
+                        if (int.TryParse(val, out retryDelay))
+                        {
+                            cfg.RetryDelayMilliseconds = retryDelay;
+                        }
+                        break;
+
+                    case "RetryUseExponentialBackoff":
+                        cfg.RetryUseExponentialBackoff =
+                            ParseBool(
+                                val,
+                                cfg.RetryUseExponentialBackoff);
+                        break;
+
+
 
                     case "snowflakeDatabase":
                         cfg.SnowflakeDatabase = val;

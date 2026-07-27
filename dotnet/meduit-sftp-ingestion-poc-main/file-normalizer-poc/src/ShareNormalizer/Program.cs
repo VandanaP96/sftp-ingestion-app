@@ -56,6 +56,12 @@ namespace Meduit.ShareNormalizer
     {
         private static int Main(string[] args)
         {
+            // Kept outside the try so the catch below can still write a FATAL entry to normalize.log -
+            // otherwise an unhandled exception only went to Console.Error, which is invisible on an
+            // unattended server run (no one watching the console, output not redirected anywhere), and
+            // the log file would just stop cold with no indication of why.
+            Logger log = null;
+
             try
             {
                 Config cfg =
@@ -66,7 +72,7 @@ namespace Meduit.ShareNormalizer
                 Directory.CreateDirectory(
                     cfg.OutputRoot);
 
-                Logger log =
+                log =
                     new Logger(
                         Path.Combine(
                             cfg.OutputRoot,
@@ -139,6 +145,12 @@ namespace Meduit.ShareNormalizer
             {
                 Console.Error.WriteLine(
                     "FATAL : " + ex);
+
+                if (log != null)
+                {
+                    log.Log("");
+                    log.Log("FATAL : " + ex);
+                }
 
                 return 1;
             }
@@ -229,8 +241,7 @@ namespace Meduit.ShareNormalizer
             {
                 FileListCatalog catalog =
                     FileListCatalog.Load(
-                        path,
-                        cfg.ClientMatchContains);
+                        path);
 
                 log.Log(
                     string.Format(

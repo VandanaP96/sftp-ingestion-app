@@ -2,24 +2,65 @@ using System;
 
 namespace Meduit.ShareNormalizer.Snowflake.Models
 {
-    /// <summary>
-    /// Represents one Year-Month folder under a client.
-    /// Approval is performed at this level.
-    /// Maps to SFTP_INGESTION.FILE_BATCH_FOLDER.
-    /// </summary>
     internal sealed class FolderRecord
     {
         public long FolderId { get; set; }
 
         public long HeaderId { get; set; }
 
-        public string YearMonth { get; set; }
+        public long? ParentFolderId { get; set; }
+
+        public string FolderLevel { get; set; }
 
         public string FolderName { get; set; }
+
+        public string FeedName { get; set; }
+
+        public string YearMonth { get; set; }
 
         public string FolderPath { get; set; }
 
         public string FolderHash { get; set; }
+
+
+        public bool IsEnableFolder
+        {
+            get
+            {
+                return FolderLevel == FolderLevels.Enable;
+            }
+        }
+
+        public bool IsYearMonthFolder
+        {
+            get
+            {
+                return FolderLevel == FolderLevels.YearMonth;
+            }
+        }
+
+        public string DisplayPath
+        {
+            get
+            {
+                if (IsEnableFolder)
+                    return FolderName;
+
+                return FeedName + "\\" + YearMonth;
+            }
+        }
+
+        public string CacheKey
+        {
+            get
+            {
+                return
+                    HeaderId + "|" +
+                    ParentFolderId + "|" +
+                    FolderLevel + "|" +
+                    FolderName;
+            }
+        }
 
         public int TotalFiles { get; set; }
 
@@ -48,9 +89,13 @@ namespace Meduit.ShareNormalizer.Snowflake.Models
         public FolderRecord()
         {
             FolderStatus = "DISCOVERED";
+
             ActiveFlag = "Y";
+
             ScannedDate = DateTime.Now;
+
             CreatedBy = Environment.UserName;
+
             CreatedDate = DateTime.Now;
         }
     }

@@ -23,6 +23,8 @@ namespace Meduit.ShareNormalizer
     internal sealed class Config
     {
 
+
+
         #region Existing Configuration
         /// <summary>
         /// Roots to crawl. Each may be pinned to a system - on the real share the system is the top
@@ -47,23 +49,29 @@ namespace Meduit.ShareNormalizer
         public int MinYear = 0;
 
         /// <summary>
-        /// When matching a folder to a workbook client, also allow a substring ("contains") match,
-        /// not just exact - real folders carry extra suffixes/codes. true by default.
-        /// </summary>
-        public bool ClientMatchContains = true;
-
-        /// <summary>
-        /// How the yyyy-MM bucket and the recency year are decided:
-        ///   true  (yearSource=modified) - the file's last-modified date is authoritative for the
-        ///         YEAR; the filename supplies the month only when its year agrees, so an older /
-        ///         newer / misparsed year in the name can never mis-bucket. Default.
-        ///   false (yearSource=filename) - a date in the filename wins, else last-modified (legacy).
+        /// How the yyyy-MM bucket and the recency year are decided (see <see cref="Classifier.ResolveEffectiveDate"/>):
+        ///   true  (yearSource=modified) - Default. Trusts the SHARE'S OWN FOLDER STRUCTURE, not
+        ///         filesystem metadata: an MMDDYY date-stamp folder closest to the file (e.g. "041026",
+        ///         or embedded in "042126 - RELIST FROM 041726"), else a month-name folder (e.g.
+        ///         "01. JANUARY") combined with the nearest ancestor bare-year folder, else the current
+        ///         run's date. Deliberately NOT the file's Date Modified timestamp - copy/extract/zip
+        ///         tools do not reliably preserve that across machines, which used to make the exact
+        ///         same share normalize differently on different boxes (see
+        ///         notes/year_month_creation.md).
+        ///   false (yearSource=filename) - legacy: a date in the filename wins, else last-modified.
         /// </summary>
         public bool YearFromModified = true;
 
         /// <summary>In-flight working folders to skip entirely (they hold files mid-write).</summary>
         public List<string> SkipFolderNames = new List<string>
             { "to process", "2 process", "in process", "in-process", "inflight", "working", "temp" };
+
+        /// <summary>
+        /// The inverse of <see cref="SkipFolderNames"/>: when non-empty, only paths that contain at
+        /// least one of these folder names are read at all (e.g. "PROCESSED" - only the settled tree,
+        /// never a client's other top-level folders). Empty (default) = no restriction.
+        /// </summary>
+        public List<string> IncludeFolderNames = new List<string>();
 
         /// <summary>Filename markers that hint a legacy OUTPUT/ack file (Kind=OUTPUT_CANDIDATE).</summary>
         public List<string> OutputFileMarkers = new List<string>
@@ -93,14 +101,22 @@ namespace Meduit.ShareNormalizer
         public int LoopSeconds = 0;
 
         /// <summary>
-/// Maximum number of folders scanned simultaneously.
+/// Parallelism across entries in `sources` (MCD1/MCD2/MCD3/BOPC) during the scan - there is no
+/// benefit setting this higher than the number of `sources` actually configured.
 /// </summary>
 public int ScannerFolderThreads = 4;
 
+/// <summary>
+/// Only checked at startup as a sanity value (must be &gt;= 1, see WorkflowService's health checks) -
+/// does NOT itself control any parallelism. The settings that actually do are
+/// InventoryFolderThreads / InventoryFileThreads below.
+/// </summary>
 public int InventoryThreads = 8;
 
 /// <summary>
-/// Maximum number of files processed simultaneously.
+/// Parallelism across files+folders within ONE source root's crawl - the main scan-speed knob.
+/// See the "Parallel Processing" comments in normalizer.conf for tuning guidance (network-share
+/// contention vs. CPU-bound hashing).
 /// </summary>
 public int ScannerFileThreads = 8;
 
@@ -119,25 +135,65 @@ public int InventoryFileThreads = 8;
 /// </summary>
 public int RenameThreads = 4;
 
+        /// <summary>Snowflake account hostname, e.g. "xy12345-ab98765.snowflakecomputing.com".</summary>
         public string snowflakeHost = "";
 
+        /// <summary>Snowflake account identifier, e.g. "AB12345" (shown in the Snowflake URL/admin UI).</summary>
         public string SnowflakeAccount = "";
 
+/// <summary>Snowflake login name used for both the .NET connector (SQL) and the CLI (stage PUT).</summary>
 public string SnowflakeUser = "";
 
+/// <summary>Snowflake role to assume for this connection (e.g. "ACCOUNTADMIN", "SYSADMIN").</summary>
 public string SnowflakeRole = "";
 
+/// <summary>Snowflake virtual warehouse that runs the SQL (header/folder/detail/activity queries).</summary>
 public string SnowflakeWarehouse = "";
 
+/// <summary>
+/// Snowflake connector auth mode. "SNOWFLAKE_JWT" (key-pair auth, the default here) requires
+/// SnowflakePrivateKeyFile below; change only if the account is configured for a different
+/// authenticator (e.g. password-based - not recommended for an unattended service).
+/// </summary>
 public string SnowflakeAuthenticator = "SNOWFLAKE_JWT";
 
+/// <summary>Path to the RSA private key (.p8) matching the public key registered on the Snowflake user, for key-pair (JWT) authentication.</summary>
 public string SnowflakePrivateKeyFile = "";
 
-/// <summary>
-/// Upload jobs running simultaneously.
-/// </summary>
-public int UploadThreads = 4;
 
+        /// <summary>Maximum attempts for a retryable Snowflake operation (e.g. stage PUT) before giving up.</summary>
+        public int RetryMaxAttempts
+        {
+            get;
+            set;
+        }
+
+        /// <summary>true = each retry waits longer than the last (RetryDelayMilliseconds * 2^attempt); false = a fixed delay every time.</summary>
+        public bool RetryUseExponentialBackoff
+        {
+            get;
+            set;
+        }
+
+        /// <summary>Base delay between retry attempts, in milliseconds (see RetryUseExponentialBackoff).</summary>
+        public int RetryDelayMilliseconds
+        {
+            get;
+            set;
+        }
+
+        /// <summary>
+        /// Parsed from `uploadThreads` in normalizer.conf but not currently read by any code path -
+        /// the live setting for stage-upload parallelism is StageUploadThreads below. Kept for
+        /// backward-compat with existing conf files; safe to ignore when tuning.
+        /// </summary>
+        public int UploadThreads = 4;
+
+/// <summary>
+/// Parallelism across pending stage-upload jobs in StageUploadService - each job still funnels
+/// through at most SnowCliThreads/MaxSnowCliProcesses actual `snow.exe` processes (see below), so
+/// raising this alone does not necessarily raise real upload throughput.
+/// </summary>
 public int StageUploadThreads = 4;
 
 /// <summary>
@@ -173,47 +229,54 @@ public string SnowCliPath = "";
 /// </summary>
 public string SnowConnection = "";
 
-        /// <summary>
-        /// Snowflake Database
-        /// </summary>
+        /// <summary>Database that HeaderTable/FolderTable/DetailTable/ActivityTable (below) live in.</summary>
         public string SnowflakeDatabase = "";
 
-        /// <summary>
-        /// Snowflake Schema
-        /// </summary>
+        /// <summary>Schema (within SnowflakeDatabase) that the four tables live in.</summary>
         public string SnowflakeSchema = "";
 
-        /// <summary>
-        /// Landing Stage
-        /// </summary>
+        /// <summary>Named internal/external Snowflake stage that approved files are PUT to (see StageUploadService).</summary>
         public string SnowflakeStage = "";
 
         /// <summary>
-        /// Organized folder produced by Scanner.
+        /// The `<see cref="Scanner"/>`-produced `&lt;outputRoot&gt;\organized` tree that the Snowflake
+        /// half (InventoryService onward) reads from - should normally equal `outputRoot\organized`
+        /// from the normalizer settings above, kept as a separate setting since the two halves can in
+        /// principle point at different roots (e.g. re-running inventory against an older normalized
+        /// tree without re-scanning the share).
         /// </summary>
         public string NormalizedRoot = "";
 
         /// <summary>
-        /// Successfully uploaded files.
+        /// Where a file is moved once its Snowflake stage upload succeeds (see StageUploadService) -
+        /// the same relative folder structure as NormalizedRoot is preserved underneath this root.
         /// </summary>
         public string ArchiveRoot = "";
 
         /// <summary>
-        /// Invalid files.
+        /// Where a file that fails validation (see FileValidator/DatePatternValidator) is moved to
+        /// await SME review and an approved rename (see RenameService) - same relative structure as
+        /// NormalizedRoot, preserved underneath this root.
         /// </summary>
         public string QuarantineRoot = "";
 
+        /// <summary>Ceiling on concurrent `snow.exe` CLI processes across the whole run (see SnowCliThreads above, which controls how many upload JOBS may try to use one).</summary>
         public int MaxSnowCliProcesses = 8;
 
         /// <summary>
-        /// Snowflake table names.
+        /// The four Snowflake tables the Snowflake half reads/writes, one row per discovered folder
+        /// level and per file (see Repository/*Repository.cs) - override only if your schema uses
+        /// different table names than the defaults below.
         /// </summary>
         public string HeaderTable = "FILE_BATCH_HEADER";
 
+        /// <summary>One row per discovered client/enable/year-month FOLDER (see FolderRepository.cs).</summary>
         public string FolderTable = "FILE_BATCH_FOLDER";
 
+        /// <summary>One row per discovered FILE, tracking its validation/approval/upload lifecycle (see DetailRepository.cs).</summary>
         public string DetailTable = "FILE_BATCH_DETAIL";
 
+        /// <summary>Append-only audit log of every inventory/rename/upload attempt and its outcome (see ActivityRepository.cs).</summary>
         public string ActivityTable = "FILE_ACTIVITY_LOG";
 
         #endregion

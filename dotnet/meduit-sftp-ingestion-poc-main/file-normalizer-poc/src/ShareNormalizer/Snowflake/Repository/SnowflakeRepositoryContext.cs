@@ -8,7 +8,7 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
     /// Holds all repositories for one Snowflake execution.
     /// All repositories share the same executor instance.
     /// </summary>
-    internal sealed class SnowflakeRepositoryContext
+    internal sealed class SnowflakeRepositoryContext : ISnowflakeRepository
     {
         private readonly HeaderRepository _header;
 

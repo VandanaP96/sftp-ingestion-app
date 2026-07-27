@@ -4,41 +4,40 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
 {
     internal sealed class SnowflakeExecutorFactory
     {
-        private readonly SnowflakeConnectorExecutor _sqlExecutor;
-
-        private readonly SnowCliExecutor _stageExecutor;
+        private readonly SnowflakeContext _context;
+        private readonly ProcessRunner _runner;
+        private readonly Logger _logger;
 
         public SnowflakeExecutorFactory(
             SnowflakeContext context,
             ProcessRunner runner,
             Logger logger)
         {
-            _sqlExecutor =
-                new SnowflakeConnectorExecutor(
-                    context,
-                    logger);
-
-            _stageExecutor =
-                new SnowCliExecutor(
-                    context,
-                    runner,
-                    logger);
+            _context = context;
+            _runner = runner;
+            _logger = logger;
         }
 
-        public ISnowflakeExecutor SqlExecutor
+        /// <summary>
+        /// Always create a NEW SQL executor.
+        /// Never share one between threads.
+        /// </summary>
+        public ISnowflakeExecutor CreateSqlExecutor()
         {
-            get
-            {
-                return _sqlExecutor;
-            }
+            return new SnowflakeConnectorExecutor(
+                _context,
+                _logger);
         }
 
-        public ISnowflakeExecutor StageExecutor
+        /// <summary>
+        /// Stage executor.
+        /// </summary>
+        public ISnowflakeExecutor CreateStageExecutor()
         {
-            get
-            {
-                return _stageExecutor;
-            }
+            return new SnowCliExecutor(
+                _context,
+                _runner,
+                _logger);
         }
     }
 }

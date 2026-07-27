@@ -46,15 +46,18 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
     /// </summary>
     internal static class DatePatternValidator
     {
+        // How many stray digits (a source-system sequence/version marker glued directly onto the
+        // date, e.g. the "1" in "COL202607031.txt" -> date 20260703 + "1") we tolerate immediately
+        // before or after the date core. Handled by TryNumericRunDate below, not by a Patterns regex,
+        // since it needs to try every offset within the run rather than a single fixed-width match.
+        private const int MaxStrayDigits = 2;
+
         private static readonly string[] Patterns =
         {
             //---------------------------------------------------------
-            // Numeric Dates
+            // Numeric Dates (exact 8/6-digit runs are handled by TryNumericRunDate, which also
+            // tolerates a short stray prefix/suffix - see MaxStrayDigits)
             //---------------------------------------------------------
-
-            @"(?<!\d)\d{8}(?!\d)",                        // YYYYMMDD / MMDDYYYY
-
-            @"(?<!\d)\d{6}(?!\d)",                        // MMDDYY
 
             @"\b\d{4}-\d{2}-\d{2}\b",            // YYYY-MM-DD
 
@@ -176,26 +179,32 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
             if (string.IsNullOrWhiteSpace(fileName))
                 return false;
 
+            string numericMatch;
+
+            if (TryNumericRunDate(fileName, out numericMatch))
+            {
+                matchedPattern = numericMatch;
+                return true;
+            }
+
             foreach (string pattern in Patterns)
             {
-                Match match =
-                    Regex.Match(
+                MatchCollection matches =
+                    Regex.Matches(
                         fileName,
                         pattern,
                         RegexOptions.IgnoreCase);
 
-                if (!match.Success)
-                    continue;
+                foreach (Match match in matches)
+                {
+                    string value = match.Value;
 
-                string value =
-                    match.Value;
+                    DateTime dt;
 
-                DateTime dt;
-
-                if (DateTime.TryParseExact(
-                        value,
-                        new[]
-                        {
+                    if (DateTime.TryParseExact(
+                            value,
+                            new[]
+                            {
                     "yyyyMMdd",
                     "MMddyyyy",
                     "MMddyy",
@@ -206,27 +215,100 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
                     "MM/dd/yyyy",
                     "MM_dd_yyyy",
                     "MM.dd.yyyy"
-                        },
-                        CultureInfo.InvariantCulture,
-                        DateTimeStyles.None,
-                        out dt))
-                {
-                    matchedPattern = value;
-                    return true;
-                }
+                            },
+                            CultureInfo.InvariantCulture,
+                            DateTimeStyles.None,
+                            out dt))
+                    {
+                        matchedPattern = value;
+                        return true;
+                    }
 
-                // Month-name formats (April 2026, Jul2025, etc.)
-                if (Regex.IsMatch(
-                        value,
-                        "[A-Za-z]",
-                        RegexOptions.IgnoreCase))
-                {
-                    matchedPattern = value;
-                    return true;
+                    if (Regex.IsMatch(
+                            value,
+                            "[A-Za-z]",
+                            RegexOptions.IgnoreCase))
+                    {
+                        matchedPattern = value;
+                        return true;
+                    }
                 }
             }
 
             return false;
         }
+
+        /// <summary>
+        /// Finds an 8-digit (YYYYMMDD / MMDDYYYY) or 6-digit (MMDDYY) date inside any run of digits in
+        /// the filename, even when the source system glues a short sequence/version marker directly
+        /// onto it with no separator (e.g. "COL202607031.txt" -&gt; date 20260703, trailing "1" is a
+        /// same-day sequence number; "COL202605291 (2).txt" -&gt; date 20260529). Every offset within the
+        /// run is tried against the 8-digit and then the 6-digit window, and the extracted date must
+        /// both parse as a real calendar date AND fall in a sane year window - so a run that merely
+        /// happens to be 6 or 8 digits long (a random ID/account number) is rejected rather than waved
+        /// through just because of its length. Runs longer than the core length plus
+        /// <see cref="MaxStrayDigits"/> are not considered at all, so this stays a tight allowance for a
+        /// stray digit or two, not a license to hunt for a date buried anywhere in a long numeric ID.
+        /// </summary>
+        private static bool TryNumericRunDate(string fileName, out string matched)
+        {
+            matched = "";
+
+            foreach (Match run in Regex.Matches(fileName, @"\d+"))
+            {
+                string digits = run.Value;
+
+                if (digits.Length >= 8 && digits.Length <= 8 + MaxStrayDigits)
+                {
+                    for (int offset = 0; offset <= digits.Length - 8; offset++)
+                    {
+                        string candidate = digits.Substring(offset, 8);
+                        DateTime dt;
+
+                        if (DateTime.TryParseExact(
+                                candidate,
+                                new[] { "yyyyMMdd", "MMddyyyy" },
+                                CultureInfo.InvariantCulture,
+                                DateTimeStyles.None,
+                                out dt)
+                            && IsSaneYear(dt.Year))
+                        {
+                            matched = candidate;
+                            return true;
+                        }
+                    }
+                }
+
+                if (digits.Length >= 6 && digits.Length <= 6 + MaxStrayDigits)
+                {
+                    for (int offset = 0; offset <= digits.Length - 6; offset++)
+                    {
+                        string candidate = digits.Substring(offset, 6);
+                        DateTime dt;
+
+                        if (DateTime.TryParseExact(
+                                candidate,
+                                "MMddyy",
+                                CultureInfo.InvariantCulture,
+                                DateTimeStyles.None,
+                                out dt)
+                            && IsSaneYear(dt.Year))
+                        {
+                            matched = candidate;
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        // Sane window for a parsed numeric-run year: 2000 .. (this year + 1). Keeps a technically
+        // parseable but nonsensical date (e.g. a "MMddyyyy" reading with a huge trailing digit run
+        // interpreted as a far-future year) from being accepted as a real date.
+        private const int MinSaneYear = 2000;
+        private static int MaxSaneYear { get { return DateTime.UtcNow.Year + 1; } }
+        private static bool IsSaneYear(int year) { return year >= MinSaneYear && year <= MaxSaneYear; }
     }
 }

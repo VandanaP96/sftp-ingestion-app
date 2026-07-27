@@ -9,9 +9,13 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
     internal sealed class FolderRepository : RepositoryBase
     {
 
-        private readonly ConcurrentDictionary<string,long>
+        private static readonly ConcurrentDictionary<string, long>
     _folderCache =
-        new ConcurrentDictionary<string,long>();
+        new ConcurrentDictionary<string, long>();
+
+        private static readonly object
+    _folderLock =
+        new object();
 
         public FolderRepository(
     SnowflakeContext context,
@@ -25,14 +29,12 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
 }
 
         public bool Exists(
-            long headerId,
-            string folderHash)
+    FolderRecord record)
         {
             string sql =
                 SnowflakeSqlBuilder.FolderExists(
                     Context.Config,
-                    headerId,
-                    folderHash);
+                    record);
 
             string result =
                 Executor.ExecuteScalar(sql);
@@ -49,21 +51,29 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
                     record);
 
             Logger.Log(
-                "FOLDER      Creating : " +
-                record.FolderPath);
+    "FOLDER REGISTER" +
+    Environment.NewLine +
+    "    Level      : " + record.FolderLevel +
+    Environment.NewLine +
+    "    Name       : " + record.FolderName +
+    Environment.NewLine +
+    "    Feed       : " + record.FeedName +
+    Environment.NewLine +
+    "    Parent Id  : " +
+    (record.ParentFolderId.HasValue
+        ? record.ParentFolderId.Value.ToString()
+        : "ROOT"));
 
             return Executor.ExecuteSql(sql);
         }
 
         public long GetFolderId(
-            long headerId,
-            string folderHash)
+    FolderRecord record)
         {
             string sql =
                 SnowflakeSqlBuilder.GetFolderId(
                     Context.Config,
-                    headerId,
-                    folderHash);
+                    record);
 
             string value =
                 Executor.ExecuteScalar(sql);
@@ -85,7 +95,11 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
             string key =
                 record.HeaderId +
                 "|" +
-                record.FolderHash;
+                record.ParentFolderId +
+                "|" +
+                record.FolderLevel +
+                "|" +
+                record.FolderName;
 
             long id;
 
@@ -96,7 +110,7 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
                 return id;
             }
 
-            lock (_folderCache)
+            lock (_folderLock)
             {
                 if (_folderCache.TryGetValue(
                         key,
@@ -105,23 +119,23 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
                     return id;
                 }
 
-                if (!Exists(
-                        record.HeaderId,
-                        record.FolderHash))
+                if (!Exists(record))
                 {
                     Insert(record);
                 }
 
                 id =
-                    GetFolderId(
-                        record.HeaderId,
-                        record.FolderHash);
+                    GetFolderId(record);
 
                 _folderCache[key] = id;
 
                 return id;
             }
         }
+
+
+        
+
 
         public bool UpdateStatus(
             long folderId,

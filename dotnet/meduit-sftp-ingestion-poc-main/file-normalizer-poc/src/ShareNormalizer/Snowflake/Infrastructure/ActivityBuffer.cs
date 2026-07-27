@@ -24,6 +24,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
             _queue.Enqueue(activity);
         }
 
+
+
         public List<ActivityRecord> Drain()
         {
             List<ActivityRecord> result =

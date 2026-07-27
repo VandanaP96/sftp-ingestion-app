@@ -108,30 +108,19 @@
       <HintPath>..\..\packages\Snowflake.Data.2.1.5\lib\net472\Snowflake.Data.dll</HintPath>
     </Reference>
     <Reference Include="System" />
-
-<Reference Include="System.Core" />
-
-<Reference Include="System.Data" />
-
-<Reference Include="System.Configuration" />
-
-<Reference Include="System.Web" />
-
-<Reference Include="System.Web.Extensions" />
-
-<Reference Include="System.Xml" />
-
-<Reference Include="System.Xml.Linq" />
-
-<Reference Include="System.IO.Compression" />
-
-<Reference Include="Microsoft.CSharp" />
-
-<Reference Include="System.IdentityModel.Tokens.Jwt">
-  <HintPath>..\..\packages\System.IdentityModel.Tokens.Jwt.6.10.2\lib\net472\System.IdentityModel.Tokens.Jwt.dll</HintPath>
-  <Private>True</Private>
-</Reference>
-
+    <Reference Include="System.Core" />
+    <Reference Include="System.Data" />
+    <Reference Include="System.Configuration" />
+    <Reference Include="System.Web" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Xml" />
+    <Reference Include="System.Xml.Linq" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.IdentityModel.Tokens.Jwt">
+      <HintPath>..\..\packages\System.IdentityModel.Tokens.Jwt.6.10.2\lib\net472\System.IdentityModel.Tokens.Jwt.dll</HintPath>
+      <Private>True</Private>
+    </Reference>
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Classifier.cs" />
@@ -141,32 +130,53 @@
     <Compile Include="HashUtil.cs" />
     <Compile Include="InventoryWriter.cs" />
     <Compile Include="Logger.cs" />
+    <Compile Include="PatternMatcher.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Scanner.cs" />
+    <Compile Include="Snowflake\Helpers\InventoryGroupingHelper.cs" />
+    <Compile Include="Snowflake\Infrastructure\ApplicationLifetime.cs" />
+    <Compile Include="Snowflake\Infrastructure\ConfigHealthCheck.cs" />
+    <Compile Include="Snowflake\Infrastructure\HealthCheckResult.cs" />
+    <Compile Include="Snowflake\Infrastructure\HealthCheckRunner.cs" />
+    <Compile Include="Snowflake\Infrastructure\IHealthCheck.cs" />
+    <Compile Include="Snowflake\Infrastructure\IntegerHealthCheck.cs" />
+    <Compile Include="Snowflake\Infrastructure\InventoryStatistics.cs" />
+    <Compile Include="Snowflake\Infrastructure\ProgressCounter.cs" />
+    <Compile Include="Snowflake\Infrastructure\RenameStatistics.cs" />
+    <Compile Include="Snowflake\Infrastructure\RetryOptions.cs" />
+    <Compile Include="Snowflake\Infrastructure\RetryPolicy.cs" />
+    <Compile Include="Snowflake\Infrastructure\UploadStatistics.cs" />
+    <Compile Include="Snowflake\Infrastructure\WorkflowMetrics.cs" />
+    <Compile Include="Snowflake\Infrastructure\WorkflowRuntimeStatistics.cs" />
+    <Compile Include="Snowflake\Models\ClientInventoryContext.cs" />
+    <Compile Include="Snowflake\Models\ConcurrentDetailBuffer.cs" />
+    <Compile Include="Snowflake\Models\EnableInventoryContext.cs" />
+    <Compile Include="Snowflake\Models\EnableRule.cs" />
+    <Compile Include="Snowflake\Models\FolderLevels.cs" />
+    <Compile Include="Snowflake\Models\YearMonthInventoryContext.cs" />
+    <Compile Include="Snowflake\Repository\ISnowflakeRepository.cs" />
+    <Compile Include="Snowflake\Services\ActivityFlushService.cs" />
+    <Compile Include="Snowflake\Services\ActivityLogger.cs" />
+    <Compile Include="Snowflake\Services\ClientInventoryProcessor.cs" />
+    <Compile Include="Snowflake\Services\FileInventoryProcessor.cs" />
+    <Compile Include="Snowflake\Services\FolderInventoryProcessor.cs" />
+    <Compile Include="Snowflake\Services\InventoryExecutionContext.cs" />
+    <Compile Include="Snowflake\Services\InventoryExecutionEngine.cs" />
+    <Compile Include="Snowflake\Services\RuleEngine\EnableRuleCache.cs" />
+    <Compile Include="Snowflake\Services\RuleEngine\EnableRuleLoader.cs" />
     <Compile Include="XlsxReader.cs" />
-    <Compile Include="Snowflake\Configuration\DefaultSnowflakeConfigurationProvider.cs" />
-    <Compile Include="Snowflake\Configuration\ISnowflakeConfigurationProvider.cs" />
-    <Compile Include="Snowflake\Core\PipelineContext.cs" />
-    <Compile Include="Snowflake\Core\PipelineMetrics.cs" />
-    <Compile Include="Snowflake\Core\PipelineSummary.cs" />
-    <Compile Include="Snowflake\Core\ServiceResult.cs" />
-    <Compile Include="Snowflake\Core\SnowflakeExecutionContext.cs" />
     <Compile Include="Snowflake\Models\ActivityRecord.cs" />
-    <Compile Include="Snowflake\Models\BatchSummary.cs" />
     <Compile Include="Snowflake\Models\DetailRecord.cs" />
     <Compile Include="Snowflake\Models\FolderRecord.cs" />
     <Compile Include="Snowflake\Models\HeaderRecord.cs" />
     <Compile Include="Snowflake\Models\InventoryContext.cs" />
     <Compile Include="Snowflake\Models\InventoryWorkItem.cs" />
-    <Compile Include="Snowflake\Models\LogLevel.cs" />
     <Compile Include="Snowflake\Models\RenameJob.cs" />
     <Compile Include="Snowflake\Models\RenameRecord.cs" />
     <Compile Include="Snowflake\Models\SnowflakeConfig.cs" />
     <Compile Include="Snowflake\Models\StageRecord.cs" />
     <Compile Include="Snowflake\Models\StageUploadJob.cs" />
     <Compile Include="Snowflake\Mappers\RenameJobMapper.cs" />
-    <Compile Include="Snowflake\Mappers\RenameRecordMapper.cs" />
-    <Compile Include="Snowflake\Mappers\StageRecordMapper.cs" />
     <Compile Include="Snowflake\Mappers\StageUploadJobMapper.cs" />
     <Compile Include="Snowflake\Repository\ActivityRepository.cs" />
     <Compile Include="Snowflake\Repository\DetailRepository.cs" />
@@ -181,37 +191,20 @@
     <Compile Include="Snowflake\Helpers\FolderHashHelper.cs" />
     <Compile Include="Snowflake\Helpers\PathHelper.cs" />
     <Compile Include="Snowflake\Infrastructure\ActivityBuffer.cs" />
-    <Compile Include="Snowflake\Infrastructure\ExecutionResult.cs" />
     <Compile Include="Snowflake\Infrastructure\ISnowflakeExecutor.cs" />
     <Compile Include="Snowflake\Infrastructure\ProcessRunner.cs" />
     <Compile Include="Snowflake\Infrastructure\SnowCliExecutor.cs" />
-    <Compile Include="Snowflake\Infrastructure\SnowflakeCommand.cs" />
-    <Compile Include="Snowflake\Infrastructure\SnowflakeConnection.cs" />
     <Compile Include="Snowflake\Infrastructure\SnowflakeConnectionFactory.cs" />
     <Compile Include="Snowflake\Infrastructure\SnowflakeConnectorConnection.cs" />
     <Compile Include="Snowflake\Infrastructure\SnowflakeConnectorExecutor.cs" />
     <Compile Include="Snowflake\Infrastructure\SnowflakeContext.cs" />
     <Compile Include="Snowflake\Infrastructure\SnowflakeExecutorFactory.cs" />
     <Compile Include="Snowflake\Infrastructure\SnowflakeOperation.cs" />
-    <Compile Include="Snowflake\Infrastructure\SnowflakeOperationRouter.cs" />
-    <Compile Include="Snowflake\Infrastructure\SnowflakeSession.cs" />
-    <Compile Include="Snowflake\Infrastructure\SnowflakeSessionFactory.cs" />
     <Compile Include="Snowflake\Infrastructure\SnowflakeSqlBuilder.cs" />
-    <Compile Include="Snowflake\Inventory\InventoryBatch.cs" />
-    <Compile Include="Snowflake\Inventory\InventoryCache.cs" />
-    <Compile Include="Snowflake\Inventory\InventoryProcessingContext.cs" />
-    <Compile Include="Snowflake\Inventory\InventoryProcessor.cs" />
-    <Compile Include="Snowflake\Inventory\InventoryQueue.cs" />
-    <Compile Include="Snowflake\Inventory\InventoryStatistics.cs" />
-    <Compile Include="Snowflake\Inventory\InventoryWorkItem.cs" />
-    <Compile Include="Snowflake\Inventory\InventoryWriter.cs" />
-    <Compile Include="Snowflake\Services\BaseSnowflakeService.cs" />
     <Compile Include="Snowflake\Services\InventoryService.cs" />
     <Compile Include="Snowflake\Services\RenameService.cs" />
     <Compile Include="Snowflake\Services\StageUploadService.cs" />
-    <Compile Include="Snowflake\Services\WorkflowResult.cs" />
     <Compile Include="Snowflake\Services\WorkflowService.cs" />
-    <Compile Include="Snowflake\Test\ConnectorTest.cs" />
     <Compile Include="Snowflake\Constants\StatusConstants.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>

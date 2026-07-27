@@ -33,6 +33,13 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
 
         private readonly Logger _logger;
 
+        // Deliberately STATIC (process-wide, not per-instance): a new ProcessRunner is constructed
+        // per-service (InventoryService, RenameService, StageUploadService each make their own), but
+        // the concurrent-snow.exe-process cap (SnowCliThreads) needs to apply across ALL of them
+        // combined, not once per service - otherwise three services each running SnowCliThreads
+        // processes could launch 3x as many snow.exe instances as intended. Initialized once, from
+        // whichever service constructs the first ProcessRunner; double-checked locking avoids a lock
+        // on every call once it's set.
         private static SemaphoreSlim _processLimiter;
 
         private static readonly object _lock =

@@ -42,7 +42,6 @@ echo Using compiler: %CSC%
 /r:lib\Snowflake.Data.dll ^
 src\ShareNormalizer\*.cs ^
 src\ShareNormalizer\Properties\*.cs ^
-src\ShareNormalizer\Snowflake\Configuration\*.cs ^
 src\ShareNormalizer\Snowflake\Constants\*.cs ^
 
 src\ShareNormalizer\Snowflake\Helpers\*.cs ^
@@ -51,7 +50,8 @@ src\ShareNormalizer\Snowflake\Infrastructure\*.cs ^
 src\ShareNormalizer\Snowflake\Mappers\*.cs ^
 src\ShareNormalizer\Snowflake\Models\*.cs ^
 src\ShareNormalizer\Snowflake\Repository\*.cs ^
-src\ShareNormalizer\Snowflake\Services\*.cs
+src\ShareNormalizer\Snowflake\Services\*.cs ^
+src\ShareNormalizer\Snowflake\Services\RuleEngine\*.cs
 
 if errorlevel 1 (
     echo.

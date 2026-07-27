@@ -14,6 +14,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Models
 
         public string ClientName { get; set; }
 
+        public string ClientId { get; set; }
+
         public string SourceSystem { get; set; }
 
         public string RootFolder { get; set; }

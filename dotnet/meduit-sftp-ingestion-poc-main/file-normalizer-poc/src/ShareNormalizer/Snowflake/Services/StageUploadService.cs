@@ -12,14 +12,23 @@ using System.Globalization;
 namespace Meduit.ShareNormalizer.Snowflake.Services
 {
     /// <summary>
-    /// Uploads approved files into Snowflake stage,
-    /// archives them and updates metadata.
+    /// The last of the three Snowflake pipeline stages (after InventoryService, RenameService):
+    /// for every detail row that's ready (validated by InventoryService, or approved via
+    /// RenameService after a quarantine round-trip), PUTs the file to the configured Snowflake
+    /// stage via the SnowCLI-backed executor (with retry, see RetryPolicy), moves the local file
+    /// into ArchiveRoot, and updates FILE_BATCH_DETAIL inside a SQL transaction. Also derives the
+    /// uploaded file's STAGE name (see BuildStageFileName): "{enable}_{cleaned file name}_{best-
+    /// guess business date}{extension}" - the client/system prefix used to build the stage FOLDER
+    /// path is intentionally NOT repeated in the file name itself.
     /// </summary>
-    internal sealed class StageUploadService
+    internal sealed class StageUploadService : IDisposable
     {
         private readonly Config _config;
 
         private readonly Logger _logger;
+
+        private readonly WorkflowRuntimeStatistics
+    _statistics;
 
         private readonly SnowflakeContext _context;
 
@@ -40,6 +49,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
         private readonly ActivityBuffer _activityBuffer =
             new ActivityBuffer();
 
+        private readonly RetryPolicy _retryPolicy;
+
         private readonly object _statisticsLock =
             new object();
 
@@ -53,11 +64,14 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
 
         public StageUploadService(
     Config config,
-    Logger logger)
+    Logger logger,
+    WorkflowRuntimeStatistics statistics)
         {
             _config = config;
 
             _logger = logger;
+
+            _statistics = statistics;
 
             _context =
                 new SnowflakeContext(
@@ -76,10 +90,10 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
                     logger);
 
             _sqlExecutor =
-                factory.SqlExecutor;
+                factory.CreateSqlExecutor();
 
             _stageExecutor =
-                factory.StageExecutor;
+    factory.CreateStageExecutor();
 
             _detailRepository =
                 new DetailRepository(
@@ -92,6 +106,25 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
                     _context,
                     _sqlExecutor,
                     logger);
+
+            RetryOptions retryOptions =
+    new RetryOptions();
+
+            retryOptions.MaxAttempts =
+                _config.RetryMaxAttempts;
+
+            retryOptions.DelayMilliseconds =
+                _config.RetryDelayMilliseconds;
+
+            retryOptions.UseExponentialBackoff =
+    _config.RetryUseExponentialBackoff;
+
+            _retryPolicy =
+                new RetryPolicy(
+                    logger,
+                    retryOptions);
+
+
         }
 
         /// <summary>
@@ -135,8 +168,10 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
                         {
                             _failedFiles++;
 
+                            _statistics.Upload.IncrementFailed();
+
                             _activityBuffer.Add(
-                                CreateActivity(
+                                    CreateActivity(
                                     job.DetailId,
                                     "UPLOAD",
                                     "FAILED",
@@ -200,7 +235,9 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
             }
 
             System.Threading.Interlocked.Increment(
-                ref _uploadedFiles);
+    ref _uploadedFiles);
+
+            _statistics.Upload.IncrementUploaded();
 
             LogSuccess(job);
         }
@@ -237,72 +274,53 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
         private void UploadToStage(
     StageUploadJob job)
         {
-            const int maxRetry = 3;
+            string stageFolder =
+     BuildStageFolder(job);
 
-            Exception lastException = null;
+            string tempFile =
+                Path.Combine(
+                    Path.GetTempPath(),
+                    BuildStageFileName(job));
 
-            for (int attempt = 1;
-                 attempt <= maxRetry;
-                 attempt++)
+            File.Copy(
+                job.CurrentPath,
+                tempFile,
+                true);
+
+            try
             {
-                try
-                {
-                    _logger.Log(
-                        "Uploading to Snowflake Stage... Attempt "
-                        + attempt);
-
-                    string stageFolder =
-                        BuildStageFolder(job);
-
-                    string tempFile =
-    Path.Combine(
-        Path.GetTempPath(),
-        BuildStageFileName(job));
-
-                    File.Copy(
-                        job.CurrentPath,
+                _retryPolicy.Execute(
+                    () => UploadFileToStage(
                         tempFile,
-                        true);
-
-                    try
-                    {
-                        bool uploaded =
-                            _stageExecutor.PutFile(
-                                tempFile,
-                                stageFolder);
-
-                        if (!uploaded)
-                        {
-                            throw new ApplicationException(
-                                "PUT returned FALSE.");
-                        }
-                    }
-                    finally
-                    {
-                        if (File.Exists(tempFile))
-                        {
-                            File.Delete(tempFile);
-                        }
-                    }
-
-                    return;
-                }
-                catch (Exception ex)
+                        stageFolder),
+                    "Snowflake PUT");
+            }
+            finally
+            {
+                if (File.Exists(tempFile))
                 {
-                    lastException = ex;
-
-                    _logger.Log(
-                        "PUT failed. Retry "
-                        + attempt);
-
-                    if (attempt < maxRetry)
-                    {
-                        System.Threading.Thread.Sleep(2000);
-                    }
+                    File.Delete(tempFile);
                 }
             }
+        }
 
-            throw lastException;
+        private void UploadFileToStage(
+    string tempFile,
+    string stageFolder)
+        {
+            _logger.Log(
+                "Uploading to Snowflake Stage...");
+
+            bool uploaded =
+                _stageExecutor.PutFile(
+                    tempFile,
+                    stageFolder);
+
+            if (!uploaded)
+            {
+                throw new ApplicationException(
+                    "PUT returned FALSE.");
+            }
         }
 
         /// <summary>
@@ -373,107 +391,188 @@ _logger.Log(
             return value.Replace(" ", "_");
         }
 
+        /// <summary>
+        /// Builds the uploaded file's name: {enable}_{fileName}_{businessDate}{extension}. The
+        /// system/client prefix is only used internally, to strip a leading client name the source
+        /// file may already carry (e.g. "1787 ..." for ST JOE EMS - 1787) - it is not part of the
+        /// uploaded name itself, which starts with the enable name.
+        /// </summary>
         private string BuildStageFileName(
     StageUploadJob job)
         {
-            //
-            // Original filename without extension
-            //
-            string name =
+            string originalName =
                 Path.GetFileNameWithoutExtension(
                     job.CurrentFileName);
 
-            //
-            // Get stage folder parts
-            // Example:
-            // MCD1/MCD1_MOMI/2026_07
-            //
+            string extension =
+                Path.GetExtension(
+                    job.CurrentFileName);
+
             string stageFolder =
                 BuildStageFolder(job);
 
             string[] folderParts =
                 stageFolder.Split('/');
 
-            //
-            // Client prefix
-            // Example:
-            // MCD1_MOMI
-            //
             string clientPrefix = "";
+            string enable = "";
 
             if (folderParts.Length >= 2)
             {
-                clientPrefix =
-                    folderParts[1];
+                clientPrefix = folderParts[1];
+            }
+
+            if (folderParts.Length >= 3)
+            {
+                enable = folderParts[2];
             }
 
             //
-            // Extract business date
+            // Extract actual client name from
+            // MCD1_ST_JOE_EMS_1787
             //
-            DateTime fileDate =
+            string clientName = clientPrefix;
+
+            int firstUnderscore =
+                clientName.IndexOf('_');
+
+            if (firstUnderscore >= 0)
+            {
+                clientName =
+                    clientName.Substring(
+                        firstUnderscore + 1);
+            }
+
+            originalName =
+                RemoveClientPrefix(
+                    originalName,
+                    clientName);
+
+            originalName =
+                RemoveSpecialCharacters(
+                    originalName);
+
+            DateTime businessDate =
                 ExtractBestDate(
                     job.CurrentFileName,
-                    File.GetLastWriteTime(job.CurrentPath));
+                    File.GetLastWriteTime(
+                        job.CurrentPath));
 
-            //
-            // Remove extension
-            //
-            name =
-                Regex.Replace(
-                    name,
-                    @"[^\w]+",
-                    "_");
+            List<string> parts =
+                new List<string>();
 
-            //
-            // Collapse duplicate underscores
-            //
-            name =
-                Regex.Replace(
-                    name,
-                    "_+",
-                    "_");
-
-            //
-            // Trim leading/trailing underscore
-            //
-            name =
-                name.Trim('_');
-
-            //
-            // Prefix client folder
-            //
-            if (!string.IsNullOrWhiteSpace(clientPrefix))
+            if (!string.IsNullOrWhiteSpace(enable))
             {
-                name =
-                    clientPrefix + "_" + name;
+                parts.Add(enable);
             }
 
-            //
-            // Append YYYYMMDD
-            //
-            name =
-                name
-                + "_"
-                + fileDate.ToString("yyyyMMdd");
+            if (!string.IsNullOrWhiteSpace(originalName))
+            {
+                parts.Add(originalName);
+            }
+
+            parts.Add(
+                businessDate.ToString("yyyyMMdd"));
 
             return
-                name
-                + Path.GetExtension(job.CurrentFileName);
+                string.Join("_", parts)
+                + extension;
         }
 
         private string RemoveSpecialCharacters(string value)
         {
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return "";
+            }
+
+            //
+            // Replace every non-alphanumeric character with '_'
+            //
             value = Regex.Replace(
                 value,
                 @"[^A-Za-z0-9]+",
                 "_");
 
+            //
+            // Collapse multiple underscores
+            //
             value = Regex.Replace(
                 value,
-                @"_+",
+                "_+",
                 "_");
 
+            //
+            // Remove leading/trailing underscores
+            //
             return value.Trim('_');
+        }
+
+        private static string RemoveClientPrefix(
+    string fileName,
+    string clientName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName) ||
+                string.IsNullOrWhiteSpace(clientName))
+            {
+                return fileName;
+            }
+
+            fileName =
+                Regex.Replace(
+                    fileName,
+                    @"[^A-Za-z0-9]+",
+                    "_");
+
+            fileName =
+                Regex.Replace(
+                    fileName,
+                    "_+",
+                    "_")
+                .Trim('_');
+
+            clientName =
+                Regex.Replace(
+                    clientName,
+                    @"[^A-Za-z0-9]+",
+                    "_");
+
+            clientName =
+                Regex.Replace(
+                    clientName,
+                    "_+",
+                    "_")
+                .Trim('_');
+
+            //
+            // Try progressively removing trailing numeric
+            // client codes until we find a match.
+            //
+            while (true)
+            {
+                if (fileName.StartsWith(
+                        clientName + "_",
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    return fileName.Substring(
+                        clientName.Length + 1);
+                }
+
+                Match match =
+                    Regex.Match(
+                        clientName,
+                        @"^(.*)_\d+$");
+
+                if (!match.Success)
+                {
+                    break;
+                }
+
+                clientName =
+                    match.Groups[1].Value;
+            }
+
+            return fileName;
         }
 
 
@@ -816,11 +915,11 @@ _logger.Log(
                 string client =
                     parts[1];
 
+                //
+                // Remove all special characters from client name
+                //
                 client =
-                    System.Text.RegularExpressions.Regex.Replace(
-        client.Trim(),
-        @"\s+",
-        "_");
+                    RemoveSpecialCharacters(client);
 
                 parts[1] =
                     system + "_" + client;
@@ -1149,6 +1248,23 @@ _logger.Log(
 
     _logger.Log("======================================");
 }
+
+
+
+        public void Dispose()
+        {
+            if (_sqlExecutor != null)
+            {
+                _sqlExecutor.Dispose();
+            }
+
+            if (_stageExecutor != null)
+            {
+                _stageExecutor.Dispose();
+            }
+        }
+
+
     }
 }
 

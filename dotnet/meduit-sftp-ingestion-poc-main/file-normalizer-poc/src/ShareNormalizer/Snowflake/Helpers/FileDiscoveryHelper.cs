@@ -22,10 +22,14 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
     internal sealed class FileDiscoveryHelper
     {
         private readonly Config _config;
+        private readonly Logger _logger;
 
-        public FileDiscoveryHelper(Config config)
+        public FileDiscoveryHelper(
+    Config config,
+    Logger logger)
         {
             _config = config;
+            _logger = logger;
         }
 
         /// <summary>
@@ -36,8 +40,18 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
             List<DiscoveredFolder> folders =
                 new List<DiscoveredFolder>();
 
+            _logger.Log("");
+            _logger.Log("============== DISCOVERY START ==============");
+            _logger.Log("NormalizedRoot : " + _config.NormalizedRoot);
+            _logger.Log("Exists         : " + Directory.Exists(_config.NormalizedRoot));
+
             if (!Directory.Exists(_config.NormalizedRoot))
+            {
+                _logger.Log("Normalized folder does not exist.");
+                _logger.Log("=============================================");
+
                 return folders;
+            }
 
             foreach (string systemFolder in
                 Directory.GetDirectories(_config.NormalizedRoot))
@@ -45,41 +59,60 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
                 string system =
                     Path.GetFileName(systemFolder);
 
+                _logger.Log("SYSTEM : " + system);
+
                 foreach (string clientFolder in
                     Directory.GetDirectories(systemFolder))
                 {
                     string client =
                         Path.GetFileName(clientFolder);
 
-                    foreach (string yearMonthFolder in
+                    foreach (string enableFolder in
                         Directory.GetDirectories(clientFolder))
                     {
-                        DirectoryInfo info =
-                            new DirectoryInfo(yearMonthFolder);
+                        string enable =
+                            Path.GetFileName(enableFolder);
 
-                        FileInfo[] files =
-                            info.GetFiles("*",
-                                SearchOption.TopDirectoryOnly);
+                        foreach (string yearMonthFolder in
+                            Directory.GetDirectories(enableFolder))
+                        {
+                            DirectoryInfo info =
+                                new DirectoryInfo(yearMonthFolder);
 
-                        folders.Add(
-                            new DiscoveredFolder
-                            {
-                                SourceSystem = system,
+                            FileInfo[] files =
+                                info.GetFiles(
+                                    "*",
+                                    SearchOption.TopDirectoryOnly);
 
-                                ClientName = client,
+                            folders.Add(
+                                new DiscoveredFolder
+                                {
+                                    SourceSystem = system,
+                                    ClientName = client,
+                                    EnableName = enable,
+                                    FolderName = info.Name,
+                                    FolderPath = info.FullName,
+                                    Files = files.ToList()
+                                });
 
-                                FolderName = info.Name,
-
-                                FolderPath = info.FullName,
-
-                                Files = files.ToList()
-                            });
+                            _logger.Log(
+                                "CLIENT=" + client +
+                                " ENABLE=" + enable +
+                                " YM=" + info.Name +
+                                " FILES=" + files.Length);
+                        }
                     }
                 }
             }
 
+            _logger.Log("");
+            _logger.Log("TOTAL DISCOVERED FOLDERS : " + folders.Count);
+            _logger.Log("=============================================");
+
             return folders;
         }
+
+
     }
 
     internal sealed class DiscoveredFolder
@@ -87,6 +120,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
         public string SourceSystem;
 
         public string ClientName;
+
+        public string EnableName;
 
         public string FolderName;
 

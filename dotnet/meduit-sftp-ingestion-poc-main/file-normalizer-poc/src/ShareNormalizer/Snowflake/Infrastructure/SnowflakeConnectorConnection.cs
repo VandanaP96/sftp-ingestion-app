@@ -59,14 +59,14 @@ try
                 using (var cmd = _connection.CreateCommand())
                 {
                     cmd.CommandText =
-                        $"USE DATABASE {context.Config.Database}";
+                        "USE DATABASE " + context.Config.Database;
                     cmd.ExecuteNonQuery();
                 }
 
                 using (var cmd = _connection.CreateCommand())
                 {
                     cmd.CommandText =
-                        $"USE SCHEMA {context.Config.Schema}";
+                        "USE SCHEMA " + context.Config.Schema;
                     cmd.ExecuteNonQuery();
                 }
 

@@ -11,11 +11,16 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
     /// </summary>
     internal sealed class HeaderRepository : RepositoryBase
     {
-        
 
-        private readonly ConcurrentDictionary<string,long>
+
+        private static readonly ConcurrentDictionary<string, long>
     _headerCache =
         new ConcurrentDictionary<string,long>();
+
+        private static readonly object
+    _headerLock =
+        new object();
+
 
         public HeaderRepository(
     SnowflakeContext context,
@@ -104,7 +109,7 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
                 return id;
             }
 
-            lock (_headerCache)
+            lock (_headerLock)
             {
                 if (_headerCache.TryGetValue(
                         key,

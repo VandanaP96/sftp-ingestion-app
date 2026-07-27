@@ -25,6 +25,7 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
 
             sql.Append("CLIENT_CODE,");
             sql.Append("CLIENT_NAME,");
+            sql.Append("CLIENT_ID,");
             sql.Append("SOURCE_SYSTEM,");
             sql.Append("ROOT_FOLDER,");
             sql.Append("ACTIVE_FLAG,");
@@ -36,6 +37,15 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
             sql.Append(",");
             sql.Append(Sql(header.ClientName));
             sql.Append(",");
+
+            sql.Append(
+                Sql(
+                    BuildClientId(
+                        header.SourceSystem,
+                        header.ClientName)));
+
+            sql.Append(",");
+
             sql.Append(Sql(header.SourceSystem));
             sql.Append(",");
             sql.Append(Sql(header.RootFolder));
@@ -163,8 +173,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
         #region FOLDER
 
         public static string InsertFolder(
-            SnowflakeConfig cfg,
-            FolderRecord folder)
+    SnowflakeConfig cfg,
+    FolderRecord folder)
         {
             StringBuilder sql = new StringBuilder();
 
@@ -174,6 +184,9 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
             sql.Append(" (");
 
             sql.Append("HEADER_ID,");
+            sql.Append("PARENT_FOLDER_ID,");
+            sql.Append("FOLDER_LEVEL,");
+            sql.Append("FEED_NAME,");
             sql.Append("YEAR_MONTH,");
             sql.Append("FOLDER_NAME,");
             sql.Append("FOLDER_PATH,");
@@ -186,27 +199,50 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
             sql.Append(") VALUES (");
 
             sql.Append(folder.HeaderId);
+
+            sql.Append(",");
+
+            if (folder.ParentFolderId.HasValue)
+                sql.Append(folder.ParentFolderId.Value);
+            else
+                sql.Append("NULL");
+
+            sql.Append(",");
+
+            sql.Append(Sql(folder.FolderLevel));
+
+            sql.Append(",");
+
+            sql.Append(Sql(folder.FeedName));
+
             sql.Append(",");
 
             sql.Append(Sql(folder.YearMonth));
+
             sql.Append(",");
 
             sql.Append(Sql(folder.FolderName));
+
             sql.Append(",");
 
             sql.Append(Sql(folder.FolderPath));
+
             sql.Append(",");
 
             sql.Append(Sql(folder.FolderHash));
+
             sql.Append(",");
 
             sql.Append(Sql(folder.FolderStatus));
+
             sql.Append(",");
 
             sql.Append("CURRENT_TIMESTAMP()");
+
             sql.Append(",");
 
             sql.Append(Sql(folder.ActiveFlag));
+
             sql.Append(",");
 
             sql.Append(Sql(folder.CreatedBy));
@@ -217,11 +253,11 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
         }
 
         public static string FolderExists(
-            SnowflakeConfig cfg,
-            long headerId,
-            string folderHash)
+    SnowflakeConfig cfg,
+    FolderRecord folder)
         {
-            StringBuilder sql = new StringBuilder();
+            StringBuilder sql =
+                new StringBuilder();
 
             sql.Append("SELECT COUNT(*) ");
 
@@ -232,12 +268,29 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
             sql.Append(" WHERE ");
 
             sql.Append("HEADER_ID=");
-            sql.Append(headerId);
+            sql.Append(folder.HeaderId);
 
             sql.Append(" AND ");
 
-            sql.Append("FOLDER_HASH=");
-            sql.Append(Sql(folderHash));
+            sql.Append("FOLDER_LEVEL=");
+            sql.Append(Sql(folder.FolderLevel));
+
+            sql.Append(" AND ");
+
+            if (folder.ParentFolderId.HasValue)
+            {
+                sql.Append("PARENT_FOLDER_ID=");
+                sql.Append(folder.ParentFolderId.Value);
+            }
+            else
+            {
+                sql.Append("PARENT_FOLDER_ID IS NULL");
+            }
+
+            sql.Append(" AND ");
+
+            sql.Append("FOLDER_NAME=");
+            sql.Append(Sql(folder.FolderName));
 
             sql.Append(" AND ACTIVE_FLAG='Y';");
 
@@ -245,11 +298,11 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
         }
 
         public static string GetFolderId(
-            SnowflakeConfig cfg,
-            long headerId,
-            string folderHash)
+    SnowflakeConfig cfg,
+    FolderRecord folder)
         {
-            StringBuilder sql = new StringBuilder();
+            StringBuilder sql =
+                new StringBuilder();
 
             sql.Append("SELECT FOLDER_ID ");
 
@@ -260,12 +313,29 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
             sql.Append(" WHERE ");
 
             sql.Append("HEADER_ID=");
-            sql.Append(headerId);
+            sql.Append(folder.HeaderId);
 
             sql.Append(" AND ");
 
-            sql.Append("FOLDER_HASH=");
-            sql.Append(Sql(folderHash));
+            sql.Append("FOLDER_LEVEL=");
+            sql.Append(Sql(folder.FolderLevel));
+
+            sql.Append(" AND ");
+
+            if (folder.ParentFolderId.HasValue)
+            {
+                sql.Append("PARENT_FOLDER_ID=");
+                sql.Append(folder.ParentFolderId.Value);
+            }
+            else
+            {
+                sql.Append("PARENT_FOLDER_ID IS NULL");
+            }
+
+            sql.Append(" AND ");
+
+            sql.Append("FOLDER_NAME=");
+            sql.Append(Sql(folder.FolderName));
 
             sql.Append(" LIMIT 1;");
 
@@ -1479,8 +1549,33 @@ private static string Sql(bool value)
     return value ? "'Y'" : "'N'";
 }
 
-#endregion
+        private static string BuildClientId(
+    string sourceSystem,
+    string clientName)
+        {
+            if (string.IsNullOrWhiteSpace(sourceSystem))
+            {
+                sourceSystem = "";
+            }
 
-        
+            if (string.IsNullOrWhiteSpace(clientName))
+            {
+                clientName = "";
+            }
+
+            clientName =
+                clientName.Trim()
+                          .Replace(" ", "_");
+
+            return
+                sourceSystem.Trim()
+                + "_"
+                + clientName;
+        }
+
+
+        #endregion
+
+
     }
 }

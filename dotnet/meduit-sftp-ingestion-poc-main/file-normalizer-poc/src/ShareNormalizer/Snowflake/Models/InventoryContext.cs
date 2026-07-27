@@ -6,7 +6,7 @@ namespace Meduit.ShareNormalizer.Snowflake.Models
     /// <summary>
     /// Represents one Year-Month folder being processed.
     /// </summary>
-    internal sealed class InventoryContext
+    internal class InventoryContext
     {
         // Discovery
 
@@ -15,6 +15,10 @@ namespace Meduit.ShareNormalizer.Snowflake.Models
         public string ClientCode { get; set; }
 
         public string ClientName { get; set; }
+
+        public string EnableName { get; set; }
+
+        public string YearMonth { get; set; }
 
         public string FolderName { get; set; }
 
@@ -29,6 +33,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Models
         // Database
 
         public long HeaderId { get; set; }
+
+        public long EnableFolderId { get; set; }
 
         public long FolderId { get; set; }
 

@@ -32,13 +32,16 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
     ///          ▼
     /// Insert Activity
     /// </summary>
-    internal sealed class RenameService
+    internal sealed class RenameService : IDisposable
     {
         private readonly Config _config;
 
         private readonly Logger _logger;
 
         private readonly SnowflakeContext _context;
+
+        private readonly WorkflowRuntimeStatistics
+    _statistics;
 
         //private readonly SnowCliExecutor _executor;
 
@@ -56,12 +59,15 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
     new object();
 
         public RenameService(
-            Config config,
-            Logger logger)
+    Config config,
+    Logger logger,
+    WorkflowRuntimeStatistics statistics)
         {
             _config = config;
 
             _logger = logger;
+
+            _statistics = statistics;
 
             _context =
                 new SnowflakeContext(
@@ -80,7 +86,7 @@ SnowflakeExecutorFactory factory =
         logger);
 
 _executor =
-    factory.SqlExecutor;
+    factory.CreateSqlExecutor();
 
             _repository =
     new SnowflakeRepositoryContext(
@@ -131,15 +137,18 @@ _executor =
                 "RENAME ERROR : " +
                 ex.Message);
 
-            ActivityRecord activity =
-    CreateActivity(
-        job.DetailId,
-        "RENAME",
-        "FAILED",
-        ex.Message);
+            _statistics.Rename.IncrementFailed();
 
-_activityBuffer.Add(activity);
+            ActivityRecord activity =
+                CreateActivity(
+                    job.DetailId,
+                    "RENAME",
+                    "FAILED",
+                    ex.Message);
+
+            _activityBuffer.Add(activity);
         }
+
     });
 
             List<ActivityRecord> activities =
@@ -188,6 +197,8 @@ EnsureDestinationFolder(job);
         "Rename completed successfully.");
 
 _activityBuffer.Add(activity);
+
+            _statistics.Rename.IncrementSuccess();
 
         }
 
@@ -451,5 +462,14 @@ updated =
             _logger.Log("Rename Service Completed");
             _logger.Log("==========================================");
         }
+
+        public void Dispose()
+        {
+            if (_executor != null)
+            {
+                _executor.Dispose();
+            }
+        }
     }
+
 }
