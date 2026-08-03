@@ -1,9 +1,17 @@
+"""
+SFTP Ingestion - File Review Screen v2
+Streamlit in Snowflake | Schema v2 (3-status model)
+Enable hierarchy: Client → Year-Month (enable is internal, not shown in UI)
+Database : MEDUIT_MDM | Schema : DEX
+"""
+
 import streamlit as st
 import pandas as pd
 from services.snowflake_service import (
-    get_clients, get_folders, get_files, get_approval_counts,
-    approve_all, approve_files, reject_all, reject_files,
-    rename_and_approve, log_action, get_activity_log, is_fully_loaded
+    get_clients, get_year_months, get_folder_ids, get_files,
+    get_approval_counts, approve_all, approve_files,
+    reject_all, reject_files, rename_and_approve,
+    log_action, get_activity_log, is_fully_loaded
 )
 from utils.helpers import me
 
@@ -32,7 +40,6 @@ st.markdown("""
     .chip-pend { background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE; }
     .chip-appr { background:#ECFDF5; color:#065F46; border:1px solid #6EE7B7; }
     .chip-rej  { background:#FEF2F2; color:#991B1B; border:1px solid #FECACA; }
-    .chip-auto { background:#FFF7ED; color:#9A3412; border:1px solid #FDBA74; }
     .chip-ren  { background:#FEFCE8; color:#854D0E; border:1px solid #FDE047; }
 
     .tbl-header   { font-size:0.75rem; font-weight:700; color:#0097A7;
@@ -40,12 +47,6 @@ st.markdown("""
                     padding:8px 0 6px 0; border-bottom:1px solid #E2E8F0; margin-bottom:4px; }
     .action-label { font-size:0.78rem; color:#64748B; font-weight:600;
                     text-transform:uppercase; letter-spacing:0.4px; margin-bottom:6px; }
-    .path-pill    { background:#F1F5F9; border:1px solid #CBD5E1; border-radius:6px;
-                    padding:6px 12px; font-size:0.78rem; color:#475569;
-                    font-family:monospace; margin-bottom:1rem; word-break:break-all; }
-    .rename-box   { background:#FFFBEB; border:1px solid #FDE68A; border-radius:8px;
-                    padding:12px 16px; margin-bottom:8px; }
-    .rename-lbl   { font-size:0.78rem; color:#92400E; font-weight:600; margin-bottom:4px; }
     .partial-note { font-size:0.78rem; color:#6B7280; font-style:italic; margin-top:4px; }
 </style>
 """, unsafe_allow_html=True)
@@ -73,15 +74,13 @@ with st.sidebar:
 
     st.markdown("---")
     st.markdown("**Year-Month**")
-    folders = get_folders(header_id)
-    if folders.empty:
+    ym_df = get_year_months(header_id)
+    if ym_df.empty:
         st.info("No folders for this client.")
         st.stop()
 
-    folder_map      = {r["YEAR_MONTH"]: r for _, r in folders.iterrows()}
-    selected_ym     = st.selectbox("", list(folder_map.keys()), label_visibility="collapsed")
-    selected_folder = folder_map[selected_ym]
-    folder_id       = int(selected_folder["FOLDER_ID"])
+    ym_options  = ym_df["YEAR_MONTH"].tolist()
+    selected_ym = st.selectbox("", ym_options, label_visibility="collapsed")
 
     st.markdown("---")
     if st.button("🔄 Refresh", use_container_width=True):
@@ -92,24 +91,31 @@ with st.sidebar:
     )
 
 
+# ── resolve folder IDs for selected client + year-month ──────────────────────
+
+folders_df   = get_folder_ids(header_id, selected_ym)
+folder_ids   = folders_df["FOLDER_ID"].tolist()
+enable_names = folders_df["FEED_NAME"].tolist()
+
+if not folder_ids:
+    st.warning("No enable folders found for this client and year-month.")
+    st.stop()
+
+
 # ── page header ───────────────────────────────────────────────────────────────
 
 st.markdown('<div class="page-title">File Review</div>', unsafe_allow_html=True)
 st.markdown(
     f'<div class="page-desc">'
     f'{selected_client["CLIENT_NAME"]} &nbsp;·&nbsp; {selected_ym} &nbsp;·&nbsp; '
-    f'Scanned: {selected_folder["SCANNED_DATE"]}'
+    f'Enables: {", ".join(enable_names)}'
     f'</div>',
     unsafe_allow_html=True,
-)
-st.markdown(
-    f'<div class="path-pill">📁 {selected_folder["FOLDER_PATH"]}</div>',
-    unsafe_allow_html=True
 )
 
 # ── stats chips ───────────────────────────────────────────────────────────────
 
-counts = get_approval_counts(folder_id)
+counts = get_approval_counts(folder_ids)
 st.markdown(
     f'<span class="chip chip-pend">🔵 {counts.get("PENDING", 0)} Pending</span>'
     f'<span class="chip chip-appr">✅ {counts.get("APPROVED", 0)} Approved</span>'
@@ -122,9 +128,9 @@ st.markdown("<br>", unsafe_allow_html=True)
 
 # ── load files ────────────────────────────────────────────────────────────────
 
-all_files = get_files(folder_id)
+all_files = get_files(folder_ids)
 if all_files.empty:
-    st.info("No files found for this client and folder.")
+    st.info("No files found for this client and year-month.")
     st.stop()
 
 # ── onboarding load check ─────────────────────────────────────────────────────
@@ -133,14 +139,14 @@ fully_loaded = is_fully_loaded(selected_client["CLIENT_CODE"])
 if not fully_loaded:
     st.warning(
         f"⚠️ **{selected_client['CLIENT_NAME']}** is onboarded but not fully loaded. "
-        f"Showing top 1 file only until loading is complete."
+        f"Showing 1 file per enable until loading is complete."
     )
-    all_files = all_files.head(1)
+    # 1 file per enable (per FOLDER_ID) instead of 1 file total
+    all_files = all_files.groupby("FOLDER_ID").head(1).reset_index(drop=True)
 
-normal_files  = all_files[all_files["APPROVAL_STATUS"] == "PENDING"].reset_index(drop=True)
-rename_files  = all_files[all_files["APPROVAL_STATUS"] == "RENAME_REQUIRED"].reset_index(drop=True)
-auto_rej      = all_files[all_files["FILE_STATUS"]     == "AUTO_REJECTED"].reset_index(drop=True)
-done_files    = all_files[
+normal_files = all_files[all_files["APPROVAL_STATUS"] == "PENDING"].reset_index(drop=True)
+rename_files = all_files[all_files["APPROVAL_STATUS"] == "RENAME_REQUIRED"].reset_index(drop=True)
+done_files   = all_files[
     all_files["APPROVAL_STATUS"].isin(["APPROVED", "REJECTED"]) &
     (all_files["FILE_STATUS"] != "AUTO_REJECTED")
 ].reset_index(drop=True)
@@ -164,12 +170,12 @@ else:
         options=["— Select action —", "✅  Approve", "❌  Reject"],
         horizontal=True,
         index=0,
-        key=f"action_{folder_id}",
+        key=f"action_{selected_ym}",
     )
 
-    display = normal_files[["DETAIL_ID", "CURRENT_FILE_NAME", "FILE_TYPE",
-                             "FILE_SIZE_KB", "VALID_DATE_FLAG",
-                             "VALIDATION_MESSAGE"]].copy()
+    display = normal_files[["DETAIL_ID", "FEED_NAME", "CURRENT_FILE_NAME",
+                             "FILE_TYPE", "FILE_SIZE_KB",
+                             "VALID_DATE_FLAG", "VALIDATION_MESSAGE"]].copy()
 
     if action in ["✅  Approve", "❌  Reject"]:
         display.insert(0, "Select", True)
@@ -181,6 +187,7 @@ else:
         column_config={
             "Select":            st.column_config.CheckboxColumn("✔", width="small"),
             "DETAIL_ID":         st.column_config.NumberColumn("ID", width="small"),
+            "FEED_NAME":         st.column_config.TextColumn("Enable", width="medium"),
             "CURRENT_FILE_NAME": st.column_config.TextColumn("File Name", width="large"),
             "FILE_TYPE":         st.column_config.TextColumn("Type", width="medium"),
             "FILE_SIZE_KB":      st.column_config.NumberColumn("Size (KB)", width="small"),
@@ -190,7 +197,7 @@ else:
         use_container_width=True,
         hide_index=True,
         num_rows="fixed",
-        key=f"tbl_{folder_id}",
+        key=f"tbl_{selected_ym}",
     )
 
     selected_rows = edited[edited["Select"] == True]
@@ -205,17 +212,17 @@ else:
                 unsafe_allow_html=True
             )
 
-    # ── THE FIX: only use folder-level bulk query when fully loaded AND all selected ──
     if action == "✅  Approve" and selected_ids:
         if st.button("Confirm Approve", type="primary"):
             if is_full_bulk and fully_loaded:
-                approve_all(folder_id, header_id, user)
-                log_action(header_id, folder_id, None,
-                           "APPROVAL", "SUCCESS", "Folder Approved", user)
+                approve_all(folder_ids, header_id, user)
+                for fid in folder_ids:
+                    log_action(header_id, fid, None,
+                               "APPROVAL", "SUCCESS", "Folder Approved", user)
             else:
-                approve_files(selected_ids, folder_id, header_id, user)
+                approve_files(selected_ids, folder_ids, header_id, user)
                 for did in selected_ids:
-                    log_action(header_id, folder_id, did,
+                    log_action(header_id, None, did,
                                "APPROVAL", "SUCCESS", "File Approved", user)
             st.success(f"✅ Approved {len(selected_ids)} file(s).")
             st.rerun()
@@ -228,13 +235,14 @@ else:
         )
         if st.button("Confirm Reject", type="secondary"):
             if is_full_bulk and fully_loaded:
-                reject_all(folder_id, header_id, user, reason)
-                log_action(header_id, folder_id, None,
-                           "REJECTION", "SUCCESS", "Folder Rejected", user)
+                reject_all(folder_ids, header_id, user, reason)
+                for fid in folder_ids:
+                    log_action(header_id, fid, None,
+                               "REJECTION", "SUCCESS", "Folder Rejected", user)
             else:
-                reject_files(selected_ids, folder_id, header_id, user, reason)
+                reject_files(selected_ids, folder_ids, header_id, user, reason)
                 for did in selected_ids:
-                    log_action(header_id, folder_id, did,
+                    log_action(header_id, None, did,
                                "REJECTION", "SUCCESS",
                                f"File Rejected. Reason: {reason or 'N/A'}", user)
             st.success(f"❌ Rejected {len(selected_ids)} file(s).")
@@ -251,7 +259,7 @@ if not rename_files.empty:
     )
     st.caption("Uncheck files you do not want to rename. Edit the corrected filename, then click Submit.")
 
-    rename_display = rename_files[["DETAIL_ID", "ORIGINAL_FILE_NAME",
+    rename_display = rename_files[["DETAIL_ID", "FEED_NAME", "ORIGINAL_FILE_NAME",
                                     "CURRENT_FILE_NAME", "VALIDATION_MESSAGE"]].copy()
     rename_display.insert(0, "Select", True)
     rename_display = rename_display.rename(columns={"CURRENT_FILE_NAME": "CORRECTED_FILE_NAME"})
@@ -261,14 +269,15 @@ if not rename_files.empty:
         column_config={
             "Select":               st.column_config.CheckboxColumn("✔", width="small"),
             "DETAIL_ID":            st.column_config.NumberColumn("ID", width="small"),
-            "ORIGINAL_FILE_NAME":   st.column_config.TextColumn("Original Filename",     width="large",  disabled=True),
-            "CORRECTED_FILE_NAME":  st.column_config.TextColumn("Corrected Filename ✏️",  width="large"),
-            "VALIDATION_MESSAGE":   st.column_config.TextColumn("Reason",                width="medium", disabled=True),
+            "FEED_NAME":            st.column_config.TextColumn("Enable", width="medium", disabled=True),
+            "ORIGINAL_FILE_NAME":   st.column_config.TextColumn("Original Filename", width="large", disabled=True),
+            "CORRECTED_FILE_NAME":  st.column_config.TextColumn("Corrected Filename ✏️", width="large"),
+            "VALIDATION_MESSAGE":   st.column_config.TextColumn("Reason", width="medium", disabled=True),
         },
         use_container_width=True,
         hide_index=True,
         num_rows="fixed",
-        key=f"rename_tbl_{folder_id}",
+        key=f"rename_tbl_{selected_ym}",
     )
 
     selected_renames = edited_renames[edited_renames["Select"] == True]
@@ -280,8 +289,9 @@ if not rename_files.empty:
         for i, row in selected_renames.iterrows():
             new_name  = str(row["CORRECTED_FILE_NAME"]).strip()
             detail_id = int(rename_files.loc[i, "DETAIL_ID"])
+            folder_id = int(rename_files.loc[i, "FOLDER_ID"])
             if new_name:
-                rename_and_approve(detail_id, new_name, folder_id, header_id, user)
+                rename_and_approve(detail_id, new_name, folder_ids, header_id, user)
                 log_action(header_id, folder_id, detail_id,
                            "RENAME_REQUEST", "SUCCESS",
                            f"Rename Approved. New name: {new_name}", user)
@@ -291,28 +301,13 @@ if not rename_files.empty:
             st.rerun()
 
 
-# # ── Section 3: Auto-Rejected ──────────────────────────────────────────────────
-
-# if not auto_rej.empty:
-#     st.markdown("<br>", unsafe_allow_html=True)
-#     with st.expander(f"🚫 Auto-Rejected by Scanner — {len(auto_rej)} files (read only)"):
-#         st.caption("Automatically rejected by the .NET scanner due to invalid date. No action available.")
-#         st.dataframe(
-#             auto_rej[["DETAIL_ID", "ORIGINAL_FILE_NAME", "FILE_TYPE",
-#                        "VALID_DATE_FLAG", "VALIDATION_MESSAGE",
-#                        "FILE_STATUS", "QUARANTINE_PATH"]],
-#             use_container_width=True,
-#             hide_index=True,
-#         )
-
-
-# ── Section 4: Already Actioned ───────────────────────────────────────────────
+# ── Section 3: Already Actioned ───────────────────────────────────────────────
 
 if not done_files.empty:
     st.markdown("<br>", unsafe_allow_html=True)
     with st.expander(f"📋 Already Actioned — {len(done_files)} files"):
         st.dataframe(
-            done_files[["DETAIL_ID", "CURRENT_FILE_NAME", "FILE_TYPE",
+            done_files[["DETAIL_ID", "FEED_NAME", "CURRENT_FILE_NAME", "FILE_TYPE",
                          "APPROVAL_STATUS", "APPROVED_BY", "APPROVED_DATE",
                          "RENAME_STATUS", "RENAMED_BY", "RENAMED_DATE"]],
             use_container_width=True,
@@ -324,7 +319,7 @@ if not done_files.empty:
 
 st.markdown("<br>", unsafe_allow_html=True)
 with st.expander("📋 Activity Log"):
-    log_df = get_activity_log(folder_id)
+    log_df = get_activity_log(folder_ids)
     if log_df.empty:
         st.caption("No activity yet.")
     else:
