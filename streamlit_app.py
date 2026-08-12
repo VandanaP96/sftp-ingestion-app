@@ -134,7 +134,7 @@ if all_files.empty:
     st.stop()
 
 # ── onboarding load check ─────────────────────────────────────────────────────
-fully_loaded = is_fully_loaded(selected_client["CLIENT_CODE"])
+fully_loaded = is_fully_loaded(selected_client["CLIENT_ID"])
 
 if not fully_loaded:
     st.warning(

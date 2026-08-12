@@ -24,23 +24,22 @@ def execute(query: str):
 def get_clients() -> pd.DataFrame:
     """Only return clients that are onboarded in CFG_CLIENT."""
     return sql(f"""
-        SELECT h.HEADER_ID, h.CLIENT_CODE, h.CLIENT_NAME
+        SELECT h.HEADER_ID, h.CLIENT_ID, h.CLIENT_CODE, h.CLIENT_NAME
         FROM   {DB}.FILE_BATCH_HEADER h
         INNER JOIN {DB}.CFG_CLIENT c
-               ON h.CLIENT_CODE = c.DISPLAY_NAME
+               ON h.CLIENT_ID = c.CLIENT_ID
         WHERE  h.ACTIVE_FLAG = 'Y'
         ORDER  BY h.CLIENT_NAME
     """)
 
 
-def is_fully_loaded(client_code: str) -> bool:
+def is_fully_loaded(client_id: str) -> bool:
     """Returns True if the client has at least one COMPLETE record in CTL_LANDING_LOAD."""
     result = sql(f"""
         SELECT COUNT(*) AS CNT
-        FROM   {DB}.CTL_LANDING_LOAD l
-        JOIN   {DB}.CFG_CLIENT c ON l.CLIENT_ID = c.CLIENT_ID
-        WHERE  c.DISPLAY_NAME = '{client_code}'
-          AND  l.STATUS       = 'COMPLETE'
+        FROM   {DB}.CTL_LANDING_LOAD
+        WHERE  CLIENT_ID = '{client_id}'
+          AND  STATUS    = 'COMPLETE'
     """)
     return int(result.iloc[0]["CNT"]) > 0
 
