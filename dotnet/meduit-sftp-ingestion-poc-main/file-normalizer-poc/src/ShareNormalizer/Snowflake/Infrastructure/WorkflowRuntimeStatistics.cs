@@ -17,6 +17,11 @@
             get;
         }
 
+        public ArchiveCleanupStatistics ArchiveCleanup
+        {
+            get;
+        }
+
         public WorkflowRuntimeStatistics()
         {
             Inventory =
@@ -27,6 +32,9 @@
 
             Upload =
                 new UploadStatistics();
+
+            ArchiveCleanup =
+                new ArchiveCleanupStatistics();
         }
     }
 }

@@ -1,7 +1,6 @@
 using System;
 using System.Globalization;
 using System.IO;
-using System.Text;
 
 namespace Meduit.ShareNormalizer
 {
@@ -13,30 +12,19 @@ namespace Meduit.ShareNormalizer
         public const string Header =
             "ScanTimeUtc,System,Client,EnableName,ClientCode,FileName,Extension,SizeBytes,LastWriteUtc,Kind,Action,Sha256,SourceFullPath,NormalizedPath";
 
-        private readonly StreamWriter _w;
-
-        private readonly object _writeLock =
-            new object();
+        private readonly AsyncFileAppender _appender;
 
         public InventoryWriter(string path)
         {
             bool writeHeader =
                 !File.Exists(path);
 
-            _w =
-                new StreamWriter(
-                    path,
-                    true,
-                    new UTF8Encoding(false));
-
-            _w.AutoFlush = true;
+            _appender =
+                new AsyncFileAppender(path, true);
 
             if (writeHeader)
             {
-                lock (_writeLock)
-                {
-                    _w.WriteLine(Header);
-                }
+                _appender.WriteLine(Header);
             }
         }
 
@@ -46,11 +34,16 @@ namespace Meduit.ShareNormalizer
             string enableName,
             string clientCode,
             FileInfo file,
+            string sourcePath,
             string kind,
             string action,
             string sha,
             string normalized)
         {
+            // sourcePath is the caller's plain (non long-path-prefixed) path string, used here
+            // instead of file.FullName - file is constructed from a "\\?\UNC\"-prefixed path (see
+            // Scanner.ProcessFile) so its attribute queries (Length, LastWriteTimeUtc) work past
+            // MAX_PATH, but FullName would echo that prefix straight into this CSV column.
             string line =
                 string.Join(",",
                 new[]
@@ -67,14 +60,11 @@ namespace Meduit.ShareNormalizer
                     Csv(kind),
                     Csv(action),
                     Csv(sha ?? ""),
-                    Csv(file.FullName),
+                    Csv(sourcePath),
                     Csv(normalized)
                 });
 
-            lock (_writeLock)
-            {
-                _w.WriteLine(line);
-            }
+            _appender.WriteLine(line);
         }
 
         private static string Csv(string value)
@@ -101,11 +91,7 @@ namespace Meduit.ShareNormalizer
 
         public void Dispose()
         {
-            lock (_writeLock)
-            {
-                _w.Flush();
-                _w.Dispose();
-            }
+            _appender.Dispose();
         }
     }
 }

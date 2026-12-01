@@ -31,6 +31,9 @@ namespace Meduit.ShareNormalizer.Snowflake.Models
 
         public string SnowConnection { get; set; }
 
+        /// <summary>Per-command timeout (seconds) - see Config.SnowflakeCommandTimeoutSeconds.</summary>
+        public int CommandTimeoutSeconds { get; set; }
+
         /// <summary>
         /// Database name.
         /// </summary>

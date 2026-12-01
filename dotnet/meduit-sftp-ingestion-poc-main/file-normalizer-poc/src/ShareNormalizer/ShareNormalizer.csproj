@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
   <PropertyGroup>
@@ -116,6 +116,7 @@
     <Reference Include="System.Xml" />
     <Reference Include="System.Xml.Linq" />
     <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Net.Http" />
     <Reference Include="Microsoft.CSharp" />
     <Reference Include="System.IdentityModel.Tokens.Jwt">
       <HintPath>..\..\packages\System.IdentityModel.Tokens.Jwt.6.10.2\lib\net472\System.IdentityModel.Tokens.Jwt.dll</HintPath>
@@ -124,15 +125,34 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Classifier.cs" />
+    <Compile Include="WeakEnableFallback.cs" />
     <Compile Include="Config.cs" />
     <Compile Include="ConfigLoader.cs" />
     <Compile Include="FileListCatalog.cs" />
+    <Compile Include="PatternRowLockRegistry.cs" />
+    <Compile Include="NormalizedFilesReport.cs" />
     <Compile Include="HashUtil.cs" />
+    <Compile Include="LongPath.cs" />
     <Compile Include="InventoryWriter.cs" />
     <Compile Include="Logger.cs" />
+    <Compile Include="AsyncFileAppender.cs" />
     <Compile Include="PatternMatcher.cs" />
     <Compile Include="Program.cs" />
+    <Compile Include="ScanCheckpoint.cs" />
+    <Compile Include="ScanFolderCache.cs" />
     <Compile Include="Scanner.cs" />
+    <Compile Include="XlsxWriter.cs" />
+    <Compile Include="EmptyFolderCleanup.cs" />
+    <Compile Include="NormalizedSourceRegistry.cs" />
+    <Compile Include="PlacementReconciler.cs" />
+    <Compile Include="PlacementVerifier.cs" />
+    <Compile Include="SqlFileRunner.cs" />
+    <Compile Include="RunFingerprint.cs" />
+    <Compile Include="SingleInstanceGuard.cs" />
+    <Compile Include="Snowflake\Services\StageFolderMapping.cs" />
+    <Compile Include="Snowflake\Services\IntakeRoutes.cs" />
+    <Compile Include="SharePoint\SharePointDownloadException.cs" />
+    <Compile Include="SharePoint\SharePointFileListDownloader.cs" />
     <Compile Include="Snowflake\Helpers\InventoryGroupingHelper.cs" />
     <Compile Include="Snowflake\Infrastructure\ApplicationLifetime.cs" />
     <Compile Include="Snowflake\Infrastructure\ConfigHealthCheck.cs" />
@@ -140,12 +160,15 @@
     <Compile Include="Snowflake\Infrastructure\HealthCheckRunner.cs" />
     <Compile Include="Snowflake\Infrastructure\IHealthCheck.cs" />
     <Compile Include="Snowflake\Infrastructure\IntegerHealthCheck.cs" />
+    <Compile Include="Snowflake\Infrastructure\InventoryFileHashCache.cs" />
+    <Compile Include="Snowflake\Infrastructure\InventoryFolderCheckpoint.cs" />
     <Compile Include="Snowflake\Infrastructure\InventoryStatistics.cs" />
     <Compile Include="Snowflake\Infrastructure\ProgressCounter.cs" />
     <Compile Include="Snowflake\Infrastructure\RenameStatistics.cs" />
     <Compile Include="Snowflake\Infrastructure\RetryOptions.cs" />
     <Compile Include="Snowflake\Infrastructure\RetryPolicy.cs" />
     <Compile Include="Snowflake\Infrastructure\UploadStatistics.cs" />
+    <Compile Include="Snowflake\Infrastructure\ArchiveCleanupStatistics.cs" />
     <Compile Include="Snowflake\Infrastructure\WorkflowMetrics.cs" />
     <Compile Include="Snowflake\Infrastructure\WorkflowRuntimeStatistics.cs" />
     <Compile Include="Snowflake\Models\ClientInventoryContext.cs" />
@@ -176,8 +199,14 @@
     <Compile Include="Snowflake\Models\SnowflakeConfig.cs" />
     <Compile Include="Snowflake\Models\StageRecord.cs" />
     <Compile Include="Snowflake\Models\StageUploadJob.cs" />
+    <Compile Include="Snowflake\Models\ArchiveCleanupJob.cs" />
+    <Compile Include="Snowflake\Models\RejectedFileJob.cs" />
+    <Compile Include="Snowflake\Models\RevokedFileJob.cs" />
     <Compile Include="Snowflake\Mappers\RenameJobMapper.cs" />
+    <Compile Include="Snowflake\Mappers\RejectedFileJobMapper.cs" />
+    <Compile Include="Snowflake\Mappers\RevokedFileJobMapper.cs" />
     <Compile Include="Snowflake\Mappers\StageUploadJobMapper.cs" />
+    <Compile Include="Snowflake\Mappers\ArchiveCleanupJobMapper.cs" />
     <Compile Include="Snowflake\Repository\ActivityRepository.cs" />
     <Compile Include="Snowflake\Repository\DetailRepository.cs" />
     <Compile Include="Snowflake\Repository\FolderRepository.cs" />
@@ -204,6 +233,12 @@
     <Compile Include="Snowflake\Services\InventoryService.cs" />
     <Compile Include="Snowflake\Services\RenameService.cs" />
     <Compile Include="Snowflake\Services\StageUploadService.cs" />
+    <Compile Include="Snowflake\Services\ArchiveCleanupService.cs" />
+    <Compile Include="Snowflake\Services\ArchiveCompletedService.cs" />
+    <Compile Include="Snowflake\Services\RejectedFileArchiveService.cs" />
+    <Compile Include="Snowflake\Services\EmptyFileCleanupService.cs" />
+    <Compile Include="Snowflake\Services\PreviewService.cs" />
+    <Compile Include="Snowflake\Services\RevokedFileRestoreService.cs" />
     <Compile Include="Snowflake\Services\WorkflowService.cs" />
     <Compile Include="Snowflake\Constants\StatusConstants.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

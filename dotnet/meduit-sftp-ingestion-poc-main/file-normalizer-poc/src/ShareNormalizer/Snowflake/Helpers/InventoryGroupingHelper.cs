@@ -36,18 +36,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
                             .Replace(" ", "_");
 
                     client.ClientRootFolder =
-                        clientGroup
-                            .First()
-                            .FolderPath;
-
-                    client.ClientRootFolder =
-                        System.IO.Directory
-                            .GetParent(
-                                System.IO.Directory
-                                    .GetParent(
-                                        client.ClientRootFolder)
-                                    .FullName)
-                            .FullName;
+                        ComputeClientRootFolder(
+                            clientGroup.First());
 
                     client.Enables =
                         clientGroup
@@ -102,17 +92,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
                                 ym.FolderPath =
                                     folder.FolderPath;
 
-                                DirectoryInfo yearDirectory =
-                                    new DirectoryInfo(folder.FolderPath);
-
-                                DirectoryInfo enableDirectory =
-                                    yearDirectory.Parent;
-
-                                DirectoryInfo clientFolder =
-                                    enableDirectory.Parent;
-
                                 ym.ClientRootFolder =
-                                    clientFolder.FullName;
+                                    ComputeClientRootFolder(folder);
 
                                 ym.FolderHash =
                                     FolderHashHelper.Generate(
@@ -134,6 +115,27 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
                     return client;
 
                 }).ToList();
+        }
+
+        /// <summary>
+        /// A DiscoveredFolder's own folder is normally <c>Client\Enable\YearMonth</c> (two levels
+        /// below the client), but when no FILE_LIST enable resolved for it, it's one level shallower:
+        /// <c>Client\YearMonth</c> directly (see FileDiscoveryHelper's class remarks and
+        /// notes/Table_Insert_Missing.md, 2026-08-17). Walking a fixed two levels up regardless of
+        /// shape - the previous code here - lands one level too far (on the SYSTEM folder) for the
+        /// shallower case, silently corrupting ClientRootFolder for any client that has even one
+        /// enable-less year-month folder. <see cref="DiscoveredFolder.EnableName"/> is empty exactly
+        /// when FileDiscoveryHelper used the shallower shape, so it's the reliable signal for how far
+        /// to walk up here too.
+        /// </summary>
+        private static string ComputeClientRootFolder(DiscoveredFolder folder)
+        {
+            DirectoryInfo yearMonthDirectory =
+                new DirectoryInfo(folder.FolderPath);
+
+            return string.IsNullOrEmpty(folder.EnableName)
+                ? yearMonthDirectory.Parent.FullName
+                : yearMonthDirectory.Parent.Parent.FullName;
         }
     }
 }

@@ -2,7 +2,7 @@ definition_version: 1
 streamlit:
   name: DEX_review
   stage: streamlit_stage
-  query_warehouse: PROD_SMALL
+  query_warehouse: WH_SA_XSMALL
   main_file: streamlit_app.py
   title: "SFTP Ingestion - File Review"
   env_file: environment.yml
@@ -10,6 +10,18 @@ streamlit:
   schema: DEX
   additional_source_files:
     - "services/snowflake_service.py"
+    - "services/stage_service.py"
     - "services/__init__.py"
     - "utils/helpers.py"
+    - "utils/config.py"
+    - "utils/session.py"
+    - "utils/intake_rules.py"
+    - "utils/stage_rules.py"
+    - "utils/xlsx.py"
     - "utils/__init__.py"
+    - "views/__init__.py"
+    - "views/common.py"
+    - "views/file_review.py"
+    - "views/stage_files.py"
+    - "views/normalized_clients.py"
+    - ".streamlit/config.toml"

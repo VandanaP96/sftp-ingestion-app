@@ -1,0 +1,10 @@
+# Streamlit in Snowflake settings for DEX_REVIEW.
+#
+# Sleep timer: close an idle session after 5 minutes instead of Snowflake's default ~15, so an
+# open-but-unused browser tab stops holding the warehouse sooner. 5 is the minimum Snowflake
+# allows (5-240). Applies to warehouse-runtime apps only. A local `streamlit run` logs a harmless
+# '"snowflake.sleep" is not a valid config option' warning and otherwise ignores it.
+# https://docs.snowflake.com/en/developer-guide/streamlit/features/sleep-timer
+[snowflake]
+[snowflake.sleep]
+streamlitSleepTimeoutMinutes = 5

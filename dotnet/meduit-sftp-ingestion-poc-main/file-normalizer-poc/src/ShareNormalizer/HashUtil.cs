@@ -10,7 +10,7 @@ namespace Meduit.ShareNormalizer
         public static string Sha256File(string path)
         {
             using (var sha = SHA256.Create())
-            using (var fs = File.OpenRead(path))
+            using (var fs = File.OpenRead(LongPath.ToLongPathSafe(path)))
                 return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
         }
     }

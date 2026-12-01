@@ -18,13 +18,18 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
             DuplicateCache
         { get; }
 
+        public Meduit.ShareNormalizer.Snowflake.Infrastructure.InventoryFileHashCache
+            HashCache
+        { get; }
+
         public InventoryExecutionContext(
             Config config,
             Logger logger,
             FileValidator validator,
             ActivityLogger activityLogger,
             object activityLock,
-            System.Collections.Concurrent.ConcurrentDictionary<string, bool> duplicateCache)
+            System.Collections.Concurrent.ConcurrentDictionary<string, bool> duplicateCache,
+            Meduit.ShareNormalizer.Snowflake.Infrastructure.InventoryFileHashCache hashCache)
         {
             Config = config;
 
@@ -37,6 +42,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
             ActivityLock = activityLock;
 
             DuplicateCache = duplicateCache;
+
+            HashCache = hashCache;
         }
     }
 }

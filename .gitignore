@@ -28,3 +28,23 @@ output/
 Thumbs.db
 
 test.txt
+
+# ── Local-only working files — never push ─────────────────────────────────────
+# Claude Code guidance + session state (repo root and any subfolder)
+CLAUDE.md
+**/CLAUDE.md
+CLAUDE.local.md
+**/CLAUDE.local.md
+.claude/
+**/.claude/
+
+# Working notes (repo root `notes/` and .NET `src/ShareNormalizer/notes/`)
+notes/
+**/notes/
+
+# .NET run artifacts: log dumps, screenshots, ad-hoc diagnostic scripts
+**/logs/
+**/screenshots/
+
+# The .NET project's own nested .gitignore (local-only, superseded by this file)
+dotnet/meduit-sftp-ingestion-poc-main/file-normalizer-poc/.gitignore

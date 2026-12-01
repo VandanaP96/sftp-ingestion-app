@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -44,6 +44,18 @@ namespace Meduit.ShareNormalizer
                     case "sourceRoot": AddSource(cfg, val); break;     // legacy single root
                     case "outputRoot": if (val.Length > 0) cfg.OutputRoot = val; break;
                     case "fileListPath": if (val.Length > 0) cfg.FileListPath = val; break;
+                    case "sharePointEnabled": cfg.SharePointEnabled = ParseBool(val, cfg.SharePointEnabled); break;
+                    case "sharePointTenantId": cfg.SharePointTenantId = val; break;
+                    case "sharePointClientId": cfg.SharePointClientId = val; break;
+                    case "sharePointClientSecret": cfg.SharePointClientSecret = val; break;
+                    case "sharePointSiteUrl": cfg.SharePointSiteUrl = val; break;
+                    case "sharePointFilePath": if (val.Length > 0) cfg.SharePointFilePath = val; break;
+                    case "sharePointLocalCachePath": cfg.SharePointLocalCachePath = val; break;
+                    case "sharePointTimeoutSeconds": int spTimeout; if (int.TryParse(val, out spTimeout)) cfg.SharePointTimeoutSeconds = spTimeout; break;
+                    case "sharePointMaxRetries": int spRetries; if (int.TryParse(val, out spRetries)) cfg.SharePointMaxRetries = spRetries; break;
+                    case "sharePointRetryDelaySeconds": int spDelay; if (int.TryParse(val, out spDelay)) cfg.SharePointRetryDelaySeconds = spDelay; break;
+                    case "clientFuzzyMatchEnabled": cfg.ClientFuzzyMatchEnabled = ParseBool(val, cfg.ClientFuzzyMatchEnabled); break;
+                    case "clientFuzzyMatchThresholdPercent": double fuzzyThreshold; if (ParseDouble(val, out fuzzyThreshold)) cfg.ClientFuzzyMatchThresholdPercent = fuzzyThreshold; break;
                     case "minYear": int my; if (int.TryParse(val, out my)) cfg.MinYear = my; break;
                     case "yearSource": cfg.YearFromModified = ParseYearSource(val, cfg.YearFromModified); break;
                     case "skipFolderNames": cfg.SkipFolderNames = SplitList(val, cfg.SkipFolderNames); break;
@@ -55,6 +67,16 @@ namespace Meduit.ShareNormalizer
                     case "dryRun": cfg.DryRun = ParseBool(val, cfg.DryRun); break;
                     case "inputCandidatesOnly": cfg.InputCandidatesOnly = ParseBool(val, cfg.InputCandidatesOnly); break;
                     case "loopSeconds": int li; if (int.TryParse(val, out li)) cfg.LoopSeconds = li; break;
+                    case "previewPollSeconds": int pp; if (int.TryParse(val, out pp)) cfg.PreviewPollSeconds = pp; break;
+                    case "previewStage": if (!string.IsNullOrWhiteSpace(val)) cfg.PreviewStage = val.Trim(); break;
+                    case "previewMaxMb": int pm; if (int.TryParse(val, out pm)) cfg.PreviewMaxMb = pm; break;
+                    case "previewKeepHours": int pk; if (int.TryParse(val, out pk)) cfg.PreviewKeepHours = pk; break;
+                    // Left as the raw value here - normalized/validated centrally by
+                    // Program.ValidateConfiguration (via Config.NormalizeAndValidateRunProcess) so an
+                    // invalid value is caught with a clear startup error, the same way it would be
+                    // whether set via normalizer.conf or --run-process.
+                    case "runProcess": cfg.RunProcess = val; break;
+                    case "logFileName": cfg.LogFileName = val; break;
                     // ---------------------------------------------------
                     // SnowCLI Configuration
                     // ---------------------------------------------------
@@ -135,6 +157,22 @@ case "maxSnowCliProcesses":
                                 cfg.RetryUseExponentialBackoff);
                         break;
 
+                    case "snowflakeCommandTimeoutSeconds":
+                        int cmdTimeout;
+                        if (int.TryParse(val, out cmdTimeout))
+                        {
+                            cfg.SnowflakeCommandTimeoutSeconds = cmdTimeout;
+                        }
+                        break;
+
+                    case "snowCliTimeoutSeconds":
+                        int cliTimeout;
+                        if (int.TryParse(val, out cliTimeout))
+                        {
+                            cfg.SnowCliTimeoutSeconds = cliTimeout;
+                        }
+                        break;
+
 
 
                     case "snowflakeDatabase":
@@ -157,8 +195,78 @@ case "maxSnowCliProcesses":
                         cfg.ArchiveRoot = val;
                         break;
 
+                    case "archivePeriodDays":
+                        int archivePeriodDays;
+                        if (int.TryParse(val, out archivePeriodDays))
+                        {
+                            cfg.ArchivePeriodDays = archivePeriodDays;
+                        }
+                        break;
+
+                    case "placementMode":
+                        cfg.PlacementMode = val;
+                        break;
+
+                    case "clientEnableMatchReportPath":
+                        cfg.ClientEnableMatchReportPath = val;
+                        break;
+
+                    case "archiveRejectRoot":
+                        cfg.ArchiveRejectRoot = val;
+                        break;
+
+                    case "archiveRejectPeriodDays":
+                        int archiveRejectPeriodDays;
+                        if (int.TryParse(val, out archiveRejectPeriodDays))
+                        {
+                            cfg.ArchiveRejectPeriodDays = archiveRejectPeriodDays;
+                        }
+                        break;
+
+                    case "normalizedSourceRegistryEnabled":
+                        cfg.NormalizedSourceRegistryEnabled =
+                            ParseBool(val, cfg.NormalizedSourceRegistryEnabled);
+                        break;
+
+                    case "normalizedSourcesPath":
+                        cfg.NormalizedSourcesPath = val;
+                        break;
+
+                    case "reconcilePlacementReportOnly":
+                        cfg.ReconcilePlacementReportOnly =
+                            ParseBool(val, cfg.ReconcilePlacementReportOnly);
+                        break;
+
+                    case "reconcilePlacementOnRun":
+                        cfg.ReconcilePlacementOnRun = ParseBool(val, cfg.ReconcilePlacementOnRun);
+                        break;
+
+                    case "quarantineEmptyFiles":
+                        cfg.QuarantineEmptyFiles = ParseBool(val, cfg.QuarantineEmptyFiles);
+                        break;
+
+                    case "skipEmptyFiles":
+                        cfg.SkipEmptyFiles = ParseBool(val, cfg.SkipEmptyFiles);
+                        break;
+
                     case "quarantineRoot":
                         cfg.QuarantineRoot = val;
+                        break;
+
+                    case "activityFlushThreshold":
+                        int activityFlushThreshold;
+                        if (int.TryParse(val, out activityFlushThreshold))
+                        {
+                            cfg.ActivityFlushThreshold = activityFlushThreshold;
+                        }
+                        break;
+
+                    case "dateValidationYearSpan":
+                        int dateSpan;
+                        if (int.TryParse(val, out dateSpan))
+                        {
+                            cfg.DateValidationYearSpan = dateSpan;
+                        }
                         break;
 
                     case "headerTable":
@@ -219,10 +327,163 @@ case "renameThreads":
         cfg.RenameThreads = rt;
     break;
 
+case "scannerTraversalThreads":
+    int stt;
+    if (int.TryParse(val, out stt))
+        cfg.ScannerTraversalThreads = stt;
+    break;
+
+case "verboseScanLogging":
+    cfg.VerboseScanLogging = ParseBool(val, cfg.VerboseScanLogging);
+    break;
+
+case "checkpointEnabled":
+    cfg.CheckpointEnabled = ParseBool(val, cfg.CheckpointEnabled);
+    break;
+
+case "checkpointPath":
+    cfg.CheckpointPath = val;
+    break;
+
+case "inventoryCheckpointEnabled":
+    cfg.InventoryCheckpointEnabled = ParseBool(val, cfg.InventoryCheckpointEnabled);
+    break;
+
+case "inventoryCheckpointPath":
+    cfg.InventoryCheckpointPath = val;
+    break;
+
+case "scanFolderCacheEnabled":
+    cfg.ScanFolderCacheEnabled = ParseBool(val, cfg.ScanFolderCacheEnabled);
+    break;
+
+case "scanFolderCachePath":
+    cfg.ScanFolderCachePath = val;
+    break;
+
+case "inventoryFileHashCacheEnabled":
+    cfg.InventoryFileHashCacheEnabled = ParseBool(val, cfg.InventoryFileHashCacheEnabled);
+    break;
+
+case "inventoryFileHashCachePath":
+    cfg.InventoryFileHashCachePath = val;
+    break;
+
+case "fileEnableMatch":
+    cfg.FileEnableMatchEnabled = ParseBool(val, cfg.FileEnableMatchEnabled);
+    break;
+
+case "fileEnableMatchThresholdPercent":
+    double fileEnableMatchThreshold;
+    if (ParseDouble(val, out fileEnableMatchThreshold))
+        cfg.FileEnableMatchThresholdPercent = fileEnableMatchThreshold;
+    break;
+
+case "duplicateExtensionPriorityOrder":
+    cfg.DuplicateExtensionPriorityOrder = SplitList(val, cfg.DuplicateExtensionPriorityOrder);
+    break;
+
+case "patternRowLockEnabled":
+    cfg.PatternRowLockEnabled = ParseBool(val, cfg.PatternRowLockEnabled);
+    break;
+
+case "patternRowLockPath":
+    cfg.PatternRowLockPath = val;
+    break;
+
+case "duplicateFileNameHandlingEnabled":
+    cfg.DuplicateFileNameHandlingEnabled =
+        ParseBool(val, cfg.DuplicateFileNameHandlingEnabled);
+    break;
+
+case "duplicateRelistMarkers":
+    cfg.DuplicateRelistMarkers = SplitList(val, cfg.DuplicateRelistMarkers);
+    break;
+
+case "duplicateSkipMarkers":
+    cfg.DuplicateSkipMarkers = SplitList(val, cfg.DuplicateSkipMarkers);
+    break;
+
+case "duplicateTimestampPrefixFormat":
+    if (!string.IsNullOrWhiteSpace(val))
+        cfg.DuplicateTimestampPrefixFormat = val.Trim();
+    break;
+
+case "minYearFallbackEnabled":
+    cfg.MinYearFallbackEnabled = ParseBool(val, cfg.MinYearFallbackEnabled);
+    break;
+
+case "minYearFallbackForWeakEnables":
+    cfg.SetWeakEnableScope(val);
+    break;
+
+case "conditionOnlyFileCleanup":
+    cfg.ConditionOnlyFileCleanup = ParseBool(val, cfg.ConditionOnlyFileCleanup);
+    break;
+
+case "logFolder":
+    cfg.LogFolder = val;
+    break;
+
+case "copiedHashesPath":
+    cfg.CopiedHashesPath = val;
+    break;
+
+case "inventoryCsvPath":
+    cfg.InventoryCsvPath = val;
+    break;
+
+case "misplacedFilesPath":
+    cfg.MisplacedFilesPath = val;
+    break;
+
+case "normalizedFilesInventoryPath":
+    cfg.NormalizedFilesInventoryPath = val;
+    break;
+
+case "normalizedFilesInventoryMaxRows":
+    int nfimr;
+    if (int.TryParse(val, out nfimr))
+        cfg.NormalizedFilesInventoryMaxRows = nfimr;
+    break;
+
 case "uploadThreads":
     int ut;
     if (int.TryParse(val, out ut))
         cfg.UploadThreads = ut;
+    break;
+
+case "stageFolderMappingEnabled":
+    cfg.StageFolderMappingEnabled = ParseBool(val, cfg.StageFolderMappingEnabled);
+    break;
+
+case "stageFolderMappingPath":
+    cfg.StageFolderMappingPath = val;
+    break;
+
+case "stageFolderMappingRefreshHours":
+    int sfmRefresh;
+    if (int.TryParse(val, out sfmRefresh))
+        cfg.StageFolderMappingRefreshHours = sfmRefresh;
+    break;
+
+case "stageFolderMappingMissingAction":
+    if (!string.IsNullOrWhiteSpace(val))
+        cfg.StageFolderMappingMissingAction = val.Trim();
+    break;
+
+case "cfgClientTable":
+    if (!string.IsNullOrWhiteSpace(val))
+        cfg.CfgClientTable = val.Trim();
+    break;
+
+case "cfgEnableTable":
+    if (!string.IsNullOrWhiteSpace(val))
+        cfg.CfgEnableTable = val.Trim();
+    break;
+
+case "orphanFolderRowCleanupOnRun":
+    cfg.OrphanFolderRowCleanupOnRun = ParseBool(val, cfg.OrphanFolderRowCleanupOnRun);
     break;
                 }
             }
@@ -236,6 +497,8 @@ case "uploadThreads":
             string y = GetArg(args, "--min-year"); if (y != null) cfg.MinYear = int.Parse(y);
             string ys = GetArg(args, "--year-source"); if (ys != null) cfg.YearFromModified = ParseYearSource(ys, cfg.YearFromModified);
             string l = GetArg(args, "--loop"); if (l != null) cfg.LoopSeconds = int.Parse(l);
+            string rp = GetArg(args, "--run-process"); if (rp != null) cfg.RunProcess = rp;
+            string lfn = GetArg(args, "--log-file-name"); if (lfn != null) cfg.LogFileName = lfn;
             if (HasFlag(args, "--dry-run")) cfg.DryRun = true;
             if (HasFlag(args, "--input-only")) cfg.InputCandidatesOnly = true;
         }
@@ -273,6 +536,11 @@ case "uploadThreads":
         {
             bool b;
             return bool.TryParse(val, out b) ? b : fallback;
+        }
+
+        private static bool ParseDouble(string val, out double result)
+        {
+            return double.TryParse(val, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out result);
         }
 
         // "modified" -> true, "filename" -> false, anything else keeps the current value.

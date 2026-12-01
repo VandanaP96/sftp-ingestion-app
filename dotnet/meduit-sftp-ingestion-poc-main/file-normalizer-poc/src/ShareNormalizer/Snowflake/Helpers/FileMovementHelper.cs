@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 
+using Meduit.ShareNormalizer;
+
 namespace Meduit.ShareNormalizer.Snowflake.Helpers
 {
     /// <summary>
@@ -29,9 +31,12 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
             if (string.IsNullOrWhiteSpace(folder))
                 return;
 
-            if (!Directory.Exists(folder))
+            string longFolder =
+                LongPath.ToLongPathSafe(folder);
+
+            if (!Directory.Exists(longFolder))
             {
-                Directory.CreateDirectory(folder);
+                Directory.CreateDirectory(longFolder);
             }
         }
 
@@ -50,9 +55,11 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
                 GetUniqueFileName(
                     destination);
 
+            // destination itself (returned below and stored in the database) must stay in its
+            // normal, readable form - only the arguments to the actual OS call are long-path-safe.
             File.Move(
-                source,
-                destination);
+                LongPath.ToLongPathSafe(source),
+                LongPath.ToLongPathSafe(destination));
 
             return destination;
         }
@@ -78,8 +85,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
                     destination);
 
             File.Move(
-                currentFile,
-                destination);
+                LongPath.ToLongPathSafe(currentFile),
+                LongPath.ToLongPathSafe(destination));
 
             return destination;
         }
@@ -91,7 +98,7 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
         private static string GetUniqueFileName(
             string file)
         {
-            if (!File.Exists(file))
+            if (!File.Exists(LongPath.ToLongPathSafe(file)))
                 return file;
 
             string folder =
@@ -116,7 +123,7 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
                             counter,
                             extension));
 
-                if (!File.Exists(candidate))
+                if (!File.Exists(LongPath.ToLongPathSafe(candidate)))
                     return candidate;
 
                 counter++;
@@ -129,9 +136,12 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
         public static void Delete(
             string file)
         {
-            if (File.Exists(file))
+            string longFile =
+                LongPath.ToLongPathSafe(file);
+
+            if (File.Exists(longFile))
             {
-                File.Delete(file);
+                File.Delete(longFile);
             }
         }
 
@@ -141,7 +151,7 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
         public static bool Exists(
             string file)
         {
-            return File.Exists(file);
+            return File.Exists(LongPath.ToLongPathSafe(file));
         }
     }
 }

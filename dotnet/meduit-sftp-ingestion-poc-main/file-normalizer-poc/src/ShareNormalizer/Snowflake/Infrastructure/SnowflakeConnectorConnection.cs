@@ -10,6 +10,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
     {
         private readonly SnowflakeDbConnection _connection;
 
+        private readonly int _commandTimeoutSeconds;
+
         public SnowflakeDbConnection Connection
         {
             get
@@ -18,9 +20,23 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
             }
         }
 
+        /// <summary>
+        /// Every command created through here gets Config.SnowflakeCommandTimeoutSeconds applied -
+        /// a genuinely stuck query (warehouse suspended/resizing, network partition to the
+        /// Snowflake endpoint) now fails after this timeout instead of blocking the calling thread
+        /// forever with no way to recover.
+        /// </summary>
         public DbCommand CreateCommand()
 {
-    return _connection.CreateCommand();
+    DbCommand cmd =
+        _connection.CreateCommand();
+
+    if (_commandTimeoutSeconds > 0)
+    {
+        cmd.CommandTimeout = _commandTimeoutSeconds;
+    }
+
+    return cmd;
 }
 
 public IDbTransaction BeginTransaction()
@@ -39,14 +55,17 @@ public bool IsOpen
         public SnowflakeConnectorConnection(
             SnowflakeContext context)
         {
+            _commandTimeoutSeconds =
+                context.Config.CommandTimeoutSeconds;
+
             string connectionString =
     SnowflakeConnectionFactory
         .BuildConnectionString(
             context);
 
 context.Logger.Log("");
-context.Logger.Log("SNOWFLAKE CONNECTION STRING:");
-context.Logger.Log(connectionString);
+context.Logger.Log("Opening Snowflake connection : "
+    + SnowflakeConnectionFactory.BuildLogSafeSummary(context));
 
 try
 {
@@ -56,14 +75,14 @@ try
 
     _connection.Open();
 
-                using (var cmd = _connection.CreateCommand())
+                using (var cmd = CreateCommand())
                 {
                     cmd.CommandText =
                         "USE DATABASE " + context.Config.Database;
                     cmd.ExecuteNonQuery();
                 }
 
-                using (var cmd = _connection.CreateCommand())
+                using (var cmd = CreateCommand())
                 {
                     cmd.CommandText =
                         "USE SCHEMA " + context.Config.Schema;

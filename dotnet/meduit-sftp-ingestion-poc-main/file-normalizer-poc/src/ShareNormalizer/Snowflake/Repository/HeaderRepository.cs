@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 
 using Meduit.ShareNormalizer.Snowflake.Infrastructure;
 using Meduit.ShareNormalizer.Snowflake.Models;
@@ -21,6 +22,13 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
     _headerLock =
         new object();
 
+        /// <summary>
+        /// Forgets every memoized HEADER_ID - see FolderRepository.ClearCache (2026-10-14).
+        /// </summary>
+        public static void ClearCache()
+        {
+            _headerCache.Clear();
+        }
 
         public HeaderRepository(
     SnowflakeContext context,
@@ -33,37 +41,50 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
 {
 }
 
+        // Locked on Executor (2026-08-21, see notes/Detail_Table_Missing_Entry.md) - see the matching
+        // remark on FolderRepository for why: all four repositories for one client share one executor
+        // instance (SnowflakeRepositoryContext), and SnowflakeConnectorExecutor's connection has no
+        // internal synchronization. Header registration itself runs sequentially before a client's
+        // enable/year-month fan-out starts, so this specific class was not the primary exposure, but
+        // locking here keeps every repository consistently safe for any caller/ordering, present or
+        // future, without relying on callers to remember which methods happen to run concurrently.
         public bool Exists(
             string clientCode,
             string sourceSystem,
             string rootFolder)
         {
-            string sql =
-                SnowflakeSqlBuilder.HeaderExists(
-                    Context.Config,
-                    clientCode,
-                    sourceSystem,
-                    rootFolder);
+            lock (Executor)
+            {
+                string sql =
+                    SnowflakeSqlBuilder.HeaderExists(
+                        Context.Config,
+                        clientCode,
+                        sourceSystem,
+                        rootFolder);
 
-            string result =
-                Executor.ExecuteScalar(sql);
+                string result =
+                    Executor.ExecuteScalar(sql);
 
-            return result == "1";
+                return result == "1";
+            }
         }
 
         public bool Insert(
             HeaderRecord record)
         {
-            string sql =
-                SnowflakeSqlBuilder.InsertHeader(
-                    Context.Config,
-                    record);
+            lock (Executor)
+            {
+                string sql =
+                    SnowflakeSqlBuilder.InsertHeader(
+                        Context.Config,
+                        record);
 
-            Logger.Log(
-                "HEADER      Creating : " +
-                record.ClientCode);
+                Logger.Log(
+                    "HEADER      Creating : " +
+                    record.ClientCode);
 
-            return Executor.ExecuteSql(sql);
+                return Executor.ExecuteSql(sql);
+            }
         }
 
         public long GetHeaderId(
@@ -71,22 +92,25 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
             string sourceSystem,
             string rootFolder)
         {
-            string sql =
-                SnowflakeSqlBuilder.GetHeaderId(
-                    Context.Config,
-                    clientCode,
-                    sourceSystem,
-                    rootFolder);
+            lock (Executor)
+            {
+                string sql =
+                    SnowflakeSqlBuilder.GetHeaderId(
+                        Context.Config,
+                        clientCode,
+                        sourceSystem,
+                        rootFolder);
 
-            string value =
-                Executor.ExecuteScalar(sql);
+                string value =
+                    Executor.ExecuteScalar(sql);
 
-            long id;
+                long id;
 
-            if (!long.TryParse(value, out id))
-                return 0;
+                if (!long.TryParse(value, out id))
+                    return 0;
 
-            return id;
+                return id;
+            }
         }
 
         /// <summary>
@@ -138,17 +162,53 @@ namespace Meduit.ShareNormalizer.Snowflake.Repository
             }
         }
 
+        /// <summary>
+        /// Every (SOURCE_SYSTEM, CLIENT_NAME) pair currently in FILE_BATCH_HEADER, as
+        /// "SYSTEM|CLIENTNAME" keys (uppercased) - used by InventoryService to reconcile
+        /// InventoryFolderCheckpoint against Snowflake's actual current state (2026-08-21, see
+        /// notes/Detail_Table_Missing_Entry.md).
+        /// </summary>
+        public HashSet<string> GetAllClients()
+        {
+            HashSet<string> result =
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            lock (Executor)
+            {
+                string sql =
+                    SnowflakeSqlBuilder.GetAllHeaderClients(
+                        Context.Config);
+
+                List<string[]> rows =
+                    Executor.ExecuteQueryRows(sql);
+
+                foreach (string[] row in rows)
+                {
+                    if (row.Length < 2)
+                        continue;
+
+                    result.Add(
+                        row[0].Trim().ToUpperInvariant() + "|" + row[1].Trim().ToUpperInvariant());
+                }
+            }
+
+            return result;
+        }
+
         public bool UpdateAudit(
             long headerId,
             string updatedBy)
         {
-            string sql =
-                SnowflakeSqlBuilder.UpdateHeaderAudit(
-                    Context.Config,
-                    headerId,
-                    updatedBy);
+            lock (Executor)
+            {
+                string sql =
+                    SnowflakeSqlBuilder.UpdateHeaderAudit(
+                        Context.Config,
+                        headerId,
+                        updatedBy);
 
-            return Executor.ExecuteSql(sql);
+                return Executor.ExecuteSql(sql);
+            }
         }
     }
 }

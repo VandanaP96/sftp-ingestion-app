@@ -4,6 +4,7 @@ using System.IO;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using Meduit.ShareNormalizer;
 using Meduit.ShareNormalizer.Snowflake.Constants;
 using Meduit.ShareNormalizer.Snowflake.Helpers;
 using Meduit.ShareNormalizer.Snowflake.Infrastructure;
@@ -47,7 +48,9 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
         private readonly WorkflowRuntimeStatistics
     _statistics;
 
+        private readonly InventoryFolderCheckpoint _folderCheckpoint;
 
+        private readonly InventoryFileHashCache _hashCache;
 
 
         public ClientInventoryProcessor(
@@ -55,8 +58,12 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
     Logger logger,
     FileValidator validator,
     ActivityBuffer activityBuffer,
-    WorkflowRuntimeStatistics statistics)
+    WorkflowRuntimeStatistics statistics,
+    InventoryFolderCheckpoint folderCheckpoint,
+    InventoryFileHashCache hashCache)
         {
+            _folderCheckpoint = folderCheckpoint;
+            _hashCache = hashCache;
             _config = config;
 
             _logger = logger;
@@ -83,7 +90,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
         _validator,
         _activityLogger,
         _activityLock,
-        _duplicateCache);
+        _duplicateCache,
+        _hashCache);
 
             _executionEngine =
     new InventoryExecutionEngine(
@@ -161,6 +169,79 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
 
             LogFolderSummary(
                 yearMonth);
+
+            MarkFolderDoneIfClean(
+                yearMonth);
+        }
+
+        /// <summary>
+        /// Once this folder finished with zero failures, remember how many files THIS PASS actually
+        /// accounted for, so the next Inventory pass can skip re-hashing it entirely - see
+        /// InventoryFolderCheckpoint.
+        ///
+        /// <b>No longer a fresh Directory.GetFiles() re-read (2026-08-23, see
+        /// notes/Missing_Run8.md) - this was a real, structural race that caused silent, permanent
+        /// data loss, root-caused against a real production run</b>: Scanner scans multiple source
+        /// roots CONCURRENTLY, and the interleaved-per-source-completion design (see Program.cs)
+        /// triggers a WHOLE-TREE Inventory Discover() pass the moment ANY ONE source finishes -
+        /// including client folders under a DIFFERENT source that is still actively being scanned at
+        /// that exact moment. RegisterFiles processes the discovery-time snapshot (yearMonth.Files,
+        /// yearMonth.TotalFiles) correctly - but the OLD code then re-read the folder's file count
+        /// FRESH, AFTER processing, to decide what to checkpoint. If Scanner kept adding files to that
+        /// SAME folder while Inventory was mid-pass (or in the gap between RegisterFiles finishing and
+        /// this fresh read running), the fresh count could be LARGER than what was actually
+        /// discovered/validated/inserted - and the folder would be checkpointed "done" at that
+        /// INFLATED count. Since the checkpoint then matches the (unchanged-from-here-on) disk state
+        /// forever, IsFolderUnchanged trusts it permanently, and the extra files - genuinely present
+        /// on disk, never discovered, never validated, never inserted - are never revisited again, with
+        /// zero error or warning anywhere. Confirmed directly against a real case: client 002598_FEMA's
+        /// 2026_03 folder was discovered ONCE with FILES=1083 (the only such log line in the entire
+        /// run), yet its checkpoint entry recorded 5174 - a number that never appears anywhere in the
+        /// log as an actual discovery/registration count - and exactly ~5163 files under that one
+        /// folder showed up as missing from FILE_BATCH_DETAIL despite being genuinely present on disk.
+        ///
+        /// The fix: compute the checkpointed count purely from this pass's OWN in-memory counters,
+        /// which cannot be polluted by a concurrent process - TotalFiles (the discovery-time snapshot
+        /// count, captured before any race window) minus QuarantinedFiles (files this SAME pass
+        /// explicitly moved OUT of the folder into Quarantine - the original reason a fresh read was
+        /// used at all, per the entry this replaces: "a file just quarantined during this same pass
+        /// has already physically left the folder"). This handles that original shrinkage case exactly
+        /// as before, while no longer trusting a disk state that a concurrent Scanner thread can
+        /// silently inflate. A folder that legitimately grows after this checkpoint is written will
+        /// now correctly show a fresh-count/checkpoint MISMATCH on the next pass (since the checkpoint
+        /// reflects only what was actually processed), forcing exactly the rediscovery that should
+        /// happen - instead of the old behavior, which married the checkpoint to the SAME inflated
+        /// count the race produced, permanently masking the gap.
+        /// </summary>
+        private void MarkFolderDoneIfClean(
+            YearMonthInventoryContext yearMonth)
+        {
+            if (yearMonth.FailedFiles != 0)
+            {
+                return;
+            }
+
+            // A folder is NOT "clean" just because nothing threw - a file silently skipped via the
+            // hash-based Snowflake duplicate check (AlreadyExists) that would FAIL validation today
+            // means a stale/incorrect FILE_BATCH_DETAIL row is masking a file that should be
+            // quarantined. Checkpointing this folder as "done" would hide that forever behind
+            // InventoryFolderCheckpoint - exactly what happened with DSG47587.dat/RIVERSIDE SBO NB RPT
+            // (see notes/Date_Check_Failure_Reopen_Again.md): the folder was checkpointed "done" while
+            // the bad file was still physically present, and deleting organized/quarantine plus
+            // truncating Snowflake afterward could never undo that, since this LOCAL checkpoint file
+            // is neither of those things. Leaving the folder un-checkpointed means it keeps getting
+            // rediscovered and re-flagged every pass instead.
+            if (yearMonth.SuspectDuplicateFiles != 0)
+            {
+                return;
+            }
+
+            int expectedRemainingCount =
+                yearMonth.TotalFiles - yearMonth.QuarantinedFiles;
+
+            _folderCheckpoint.MarkFolderDone(
+                yearMonth.FolderPath,
+                expectedRemainingCount);
         }
 
 

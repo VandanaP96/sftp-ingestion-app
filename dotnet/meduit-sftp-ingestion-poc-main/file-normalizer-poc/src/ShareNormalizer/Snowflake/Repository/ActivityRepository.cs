@@ -58,33 +58,15 @@ return Executor.ExecuteSql(sql);
         public void InsertBatch(
     IEnumerable<ActivityRecord> activities)
 {
-    List<ActivityRecord> list =
-        new List<ActivityRecord>(activities);
-
-    if (list.Count == 0)
-    {
-        return;
-    }
-
-    Executor.BeginTransaction();
-
-    try
-    {
-        foreach (ActivityRecord activity in list)
-        {
-            Insert(activity);
-        }
-
-        Executor.CommitTransaction();
-    }
-    catch
-    {
-        Executor.RollbackTransaction();
-
-        throw;
-    }
+    InsertBatchTransaction(activities);
 }
 
+/// <summary>
+/// Inserts multiple activity records using one multi-row INSERT per chunk (250 rows) instead of
+/// one INSERT per record - each Insert() call was its own network round trip, which dominated
+/// FILE_ACTIVITY_LOG ingestion time on large batches (every service in the pipeline buffers its
+/// activity log entries and flushes them here at the end of a pass).
+/// </summary>
 public void InsertBatchTransaction(
     IEnumerable<ActivityRecord> activities)
 {
@@ -99,25 +81,58 @@ public void InsertBatchTransaction(
         + activityList.Count
         + " activity records...");
 
-    Executor.BeginTransaction();
+    const int BatchSize = 250;
 
-    try
+    foreach (List<ActivityRecord> batch
+        in SplitBatch(activityList, BatchSize))
     {
-        foreach (ActivityRecord activity in activityList)
+        string sql =
+            SnowflakeSqlBuilder.InsertActivityBatch(
+                Context.Config,
+                batch);
+
+        Executor.BeginTransaction();
+
+        try
         {
-            Insert(activity);
+            Executor.ExecuteSql(sql);
+
+            Executor.CommitTransaction();
         }
+        catch
+        {
+            Executor.RollbackTransaction();
 
-        Executor.CommitTransaction();
-
-        Logger.Log(
-            "Activity batch committed.");
+            throw;
+        }
     }
-    catch
-    {
-        Executor.RollbackTransaction();
 
-        throw;
+    Logger.Log(
+        "Activity batch committed.");
+}
+
+private static IEnumerable<List<ActivityRecord>> SplitBatch(
+    IEnumerable<ActivityRecord> activities,
+    int batchSize)
+{
+    List<ActivityRecord> batch =
+        new List<ActivityRecord>(batchSize);
+
+    foreach (ActivityRecord activity in activities)
+    {
+        batch.Add(activity);
+
+        if (batch.Count >= batchSize)
+        {
+            yield return batch;
+
+            batch = new List<ActivityRecord>(batchSize);
+        }
+    }
+
+    if (batch.Count > 0)
+    {
+        yield return batch;
     }
 }
 

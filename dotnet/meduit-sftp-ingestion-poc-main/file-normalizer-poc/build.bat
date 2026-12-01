@@ -8,8 +8,11 @@ REM build (which produces src\ShareNormalizer\bin\<Config>\ShareNormalizer.exe).
 REM build box that has no Visual Studio / .NET SDK.
 REM
 REM Output:  bin\ShareNormalizer.exe   (a single, self-contained .exe) + a copy of normalizer.conf
-REM Deploy:  copy ONLY bin\ShareNormalizer.exe to the Windows Server (source stays here).
-REM          normalizer.conf is optional; the exe also takes everything via command-line args.
+REM Deploy:  copy bin\ShareNormalizer.exe AND bin\ShareNormalizer.exe.config to the Windows Server -
+REM          the .config is REQUIRED (not optional), it's what makes LongPath.cs's long-path
+REM          handling actually work at runtime; the exe alone will still hit PathTooLongException on
+REM          deep normalized paths without it. normalizer.conf is optional; the exe also takes
+REM          everything via command-line args.
 REM
 REM The produced exe targets .NET Framework 4.x, which is in-box on Windows Server 2016/2019/2022,
 REM so it runs on the server with nothing to install.
@@ -38,10 +41,13 @@ echo Using compiler: %CSC%
 /r:System.Data.dll ^
 /r:System.IO.Compression.dll ^
 /r:System.Xml.Linq.dll ^
+/r:System.Net.Http.dll ^
 /r:"C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\Facades\netstandard.dll" ^
 /r:lib\Snowflake.Data.dll ^
+/r:packages\Newtonsoft.Json.13.0.3\lib\net45\Newtonsoft.Json.dll ^
 src\ShareNormalizer\*.cs ^
 src\ShareNormalizer\Properties\*.cs ^
+src\ShareNormalizer\SharePoint\*.cs ^
 src\ShareNormalizer\Snowflake\Constants\*.cs ^
 
 src\ShareNormalizer\Snowflake\Helpers\*.cs ^
@@ -60,13 +66,15 @@ if errorlevel 1 (
 )
 
 copy /Y src\ShareNormalizer\normalizer.conf bin\normalizer.conf >nul
+copy /Y src\ShareNormalizer\app.config bin\ShareNormalizer.exe.config >nul
 copy /Y lib\*.dll bin\ >nul
 
 echo.
 echo BUILD OK -^> bin\ShareNormalizer.exe
 echo.
-echo Ship ONLY:
+echo Ship:
 echo    bin\ShareNormalizer.exe
+echo    bin\ShareNormalizer.exe.config   (REQUIRED - see LongPath.cs)
 echo    normalizer.conf
 echo.
 echo Run:

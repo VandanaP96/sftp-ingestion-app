@@ -47,6 +47,124 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
         }
 
         /// <summary>
+        /// Can snow.exe START at all? Returns null when it can, otherwise a full, actionable
+        /// diagnosis. Added 2026-10-15 after every upload of a pass failed with
+        ///   "An unexpected exception occurred ... Unable to configure handler 'file'".
+        ///
+        /// That message comes from the CLI's own startup, before it reads the file or connects: it
+        /// writes its own log (&lt;config folder&gt;\logs\snowflake-cli.log) and cannot open that file
+        /// for the Windows account running it. `snow --version` - the warm-up probe - never touches
+        /// that log, so it kept reporting "CLI ready" while every real command failed. `stage --help`
+        /// goes through the same startup as `stage copy` (verified: with an unwritable log both fail
+        /// with exactly this error, `--version` does not), prints only help text, and does not
+        /// connect to Snowflake, so it costs no credits.
+        /// </summary>
+        public string CheckCliCanStart()
+        {
+            ProcessRunner.ProcessResult result;
+
+            try
+            {
+                result =
+                    _runner.Execute(
+                        _context.Config.SnowCliPath,
+                        "stage --help");
+            }
+            catch (Exception ex)
+            {
+                return "snow.exe could not be run ('" + _context.Config.SnowCliPath + "'): " + ex.Message;
+            }
+
+            if (result.Success)
+            {
+                return null;
+            }
+
+            string output =
+                ((result.StandardError ?? "") + " " + (result.StandardOutput ?? "")).Trim();
+
+            return DescribeCliFailure(output, result.ExitCode);
+        }
+
+        /// <summary>
+        /// True when snow.exe failed in its own startup rather than on the file being uploaded -
+        /// nothing about the row or its approval is wrong, so it must not be bounced back to the SME.
+        /// </summary>
+        public static bool IsCliEnvironmentFailure(string message)
+        {
+            if (string.IsNullOrEmpty(message))
+            {
+                return false;
+            }
+
+            return message.IndexOf("Unable to configure handler", StringComparison.OrdinalIgnoreCase) >= 0
+                   || message.IndexOf("unable to release lock file", StringComparison.OrdinalIgnoreCase) >= 0
+                   || message.IndexOf("SNOW CLI CANNOT START", StringComparison.Ordinal) >= 0;
+        }
+
+        /// <summary>The message logged (and thrown) when snow.exe cannot start.</summary>
+        public static string DescribeCliFailure(string output, int exitCode)
+        {
+            string account =
+                Environment.UserDomainName + "\\" + Environment.UserName;
+
+            StringBuilder sb = new StringBuilder();
+
+            sb.Append("SNOW CLI CANNOT START (exit code ").Append(exitCode).Append(") for Windows account ")
+              .Append(account).Append(": ").Append(output);
+
+            if (output.IndexOf("Unable to configure handler", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                string configFolder = SnowConfigFolder();
+
+                sb.Append(Environment.NewLine)
+                  .Append("  The CLI cannot open its OWN log file '")
+                  .Append(Path.Combine(configFolder, "logs", "snowflake-cli.log"))
+                  .Append("' as this account (no write permission - e.g. the folder was created by an ")
+                  .Append("elevated/Administrator run - or the file is held by another process).")
+                  .Append(Environment.NewLine)
+                  .Append("  Permanent fix: add these two lines to '")
+                  .Append(Path.Combine(configFolder, "config.toml"))
+                  .Append("' (this exe already records snow's output in its own log, so nothing is lost):")
+                  .Append(Environment.NewLine)
+                  .Append("      [cli.logs]")
+                  .Append(Environment.NewLine)
+                  .Append("      save_logs = false");
+            }
+
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// The snow CLI's config folder, resolved the way the CLI resolves it: SNOWFLAKE_HOME, else
+        /// %USERPROFILE%\.snowflake when it exists, else %LOCALAPPDATA%\snowflake.
+        /// </summary>
+        private static string SnowConfigFolder()
+        {
+            string home =
+                Environment.GetEnvironmentVariable("SNOWFLAKE_HOME");
+
+            if (!string.IsNullOrWhiteSpace(home))
+            {
+                return home;
+            }
+
+            string dotSnowflake =
+                Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    ".snowflake");
+
+            if (Directory.Exists(dotSnowflake))
+            {
+                return dotSnowflake;
+            }
+
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "snowflake");
+        }
+
+        /// <summary>
         /// Executes INSERT/UPDATE/DELETE/MERGE.
         /// </summary>
         public bool ExecuteSql(string sql)

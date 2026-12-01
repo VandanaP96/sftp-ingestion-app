@@ -1,4 +1,4 @@
-
+﻿
 using Meduit.ShareNormalizer.Snowflake.Infrastructure;
 using Meduit.ShareNormalizer.Snowflake.Services.RuleEngine;
 using System;
@@ -34,6 +34,16 @@ private readonly InventoryService _inventoryService;
 
 private readonly StageUploadService _stageUploadService;
 
+        private readonly ArchiveCleanupService _archiveCleanupService;
+
+        private readonly RejectedFileArchiveService _rejectedFileArchiveService;
+
+        private readonly EmptyFileCleanupService _emptyFileCleanupService;
+
+        private readonly ArchiveCompletedService _archiveCompletedService;
+
+        private readonly RevokedFileRestoreService _revokedFileRestoreService;
+
         private readonly ApplicationLifetime _lifetime;
 
         private readonly WorkflowMetrics _metrics;
@@ -43,9 +53,17 @@ private readonly StageUploadService _stageUploadService;
 
         private readonly HealthCheckRunner _healthCheckRunner;
 
+        /// <param name="catalog">
+        /// FILE_LIST.xlsx, forwarded to InventoryService -&gt; FileValidator so validation applies the
+        /// same workbook-beats-dataExtensions override Scanner does (2026-09-02). May be null (the
+        /// workbook failed to load, or runProcess skips the Inventory half entirely), in which case
+        /// FileValidator falls back to the plain dataExtensions check - identical to Scanner's own
+        /// null-catalog behavior.
+        /// </param>
         public WorkflowService(
             Config config,
-            Logger logger)
+            Logger logger,
+            FileListCatalog catalog)
         {
             if (config == null)
                 throw new ArgumentNullException("config");
@@ -78,6 +96,15 @@ private readonly StageUploadService _stageUploadService;
                 new ConfigHealthCheck(
                     "Snowflake User",
                     _config.SnowflakeUser));
+
+            // 2026-10-08 (see repo notes/Snowflake_Credit_RCA_DEX_REVIEW.md): a blank
+            // snowflakeWarehouse does not fail - the connector silently falls back to the user's
+            // DEFAULT_WAREHOUSE - and which warehouse this loop polls on is the single biggest
+            // driver of its credit cost. Fail fast instead of guessing.
+            _healthCheckRunner.Add(
+                new ConfigHealthCheck(
+                    "Snowflake Warehouse",
+                    _config.SnowflakeWarehouse));
 
             _healthCheckRunner.Add(
                 new ConfigHealthCheck(
@@ -142,46 +169,132 @@ private readonly StageUploadService _stageUploadService;
                     _config.RetryDelayMilliseconds,
                     0));
 
-            _logger.Log("Creating InventoryService...");
+            // Each sub-service is only constructed when Execute() will actually call it, gated by the
+            // SAME two RunProcess checks Execute() itself uses below (2026-08-22, see
+            // notes/Config_Driven_Process.txt) - previously ALL FOUR were constructed unconditionally
+            // regardless of runProcess, and InventoryService's OWN constructor eagerly reads
+            // inventory-checkpoint.txt (via InventoryFolderCheckpoint) at construction time, before
+            // Execute() is ever called - so a runProcess=RenameAndStageUpload process (which never
+            // calls RunInventory) was still trying to read that file, and could throw
+            // "being used by another process" if a concurrently-running runProcess=Inventory process
+            // (sharing the same outputRoot, exactly the two-process split this feature exists to
+            // support) happened to have it open for writing at that exact moment - confirmed as the
+            // actual mechanism behind the analogous, ALREADY-reported Scanner/scan-folder-cache.txt
+            // crash (see Program.Main below) - same root shape, different file. Leaving the unused
+            // service(s) as null is safe: Execute()'s own RunProcess checks already guarantee
+            // RunInventory/RunRename/RunStageUpload/RunArchiveCleanup are never invoked when the
+            // corresponding service wasn't constructed.
+            if (config.RunProcessIncludesScanAndInventory())
+            {
+                _logger.Log("Creating InventoryService...");
 
-            _inventoryService =
-    new InventoryService(
-        config,
-        logger,
-        _statistics);
+                _inventoryService =
+        new InventoryService(
+            config,
+            logger,
+            _statistics,
+            catalog);
 
-            _logger.Log("InventoryService created.");
+                _logger.Log("InventoryService created.");
+            }
+            else
+            {
+                _logger.Log(
+                    "InventoryService not constructed (runProcess=" + config.RunProcess
+                    + ") - inventory-checkpoint.txt is never touched by this process.");
+            }
 
-_logger.Log("Creating RenameService...");
+            if (config.RunProcessIncludesRenameAndStageUpload())
+            {
+                _logger.Log("Creating RevokedFileRestoreService...");
 
-            _renameService =
-                new RenameService(
-                    config,
-                    logger,
-                    _statistics);
+                _revokedFileRestoreService =
+                    new RevokedFileRestoreService(
+                        config,
+                        logger);
 
-            EnableRuleLoader loader =
-                new EnableRuleLoader(config);
+                _logger.Log("RevokedFileRestoreService created.");
 
-            _ruleCache =
-                loader.Load();
+                _logger.Log("Creating RenameService...");
 
-            _logger.Log("RenameService created.");
+                _renameService =
+                    new RenameService(
+                        config,
+                        logger,
+                        _statistics);
 
-_logger.Log("Creating StageUploadService...");
+                EnableRuleLoader loader =
+                    new EnableRuleLoader(config);
 
+                _ruleCache =
+                    loader.Load();
 
-            _stageUploadService =
-                new StageUploadService(
-                    config,
-                    logger,
-                    _statistics);
+                _logger.Log("RenameService created.");
+
+                _logger.Log("Creating StageUploadService...");
+
+                _stageUploadService =
+                    new StageUploadService(
+                        config,
+                        logger,
+                        _statistics);
+
+                _logger.Log("StageUploadService created.");
+
+                _logger.Log("Creating ArchiveCompletedService...");
+
+                _archiveCompletedService =
+                    new ArchiveCompletedService(
+                        config,
+                        logger);
+
+                _logger.Log("ArchiveCompletedService created.");
+
+                _logger.Log("Creating RejectedFileArchiveService...");
+
+                _rejectedFileArchiveService =
+                    new RejectedFileArchiveService(
+                        config,
+                        logger);
+
+                _logger.Log("RejectedFileArchiveService created.");
+
+                _logger.Log("Creating ArchiveCleanupService...");
+
+                _archiveCleanupService =
+                    new ArchiveCleanupService(
+                        config,
+                        logger,
+                        _statistics);
+
+                _logger.Log("ArchiveCleanupService created.");
+            }
+            else
+            {
+                _logger.Log(
+                    "RevokedFileRestoreService / RenameService / StageUploadService / "
+                    + "RejectedFileArchiveService / ArchiveCleanupService not constructed "
+                    + "(runProcess=" + config.RunProcess + ").");
+            }
+
+            // Either phase (2026-11-05): an Inventory-only server must retire the empty files it
+            // registered, and a Rename/StageUpload server must never upload one.
+            if (config.SkipEmptyFiles &&
+                (config.RunProcessIncludesScanAndInventory() || config.RunProcessIncludesRenameAndStageUpload()))
+            {
+                _logger.Log("Creating EmptyFileCleanupService...");
+
+                _emptyFileCleanupService =
+                    new EmptyFileCleanupService(
+                        config,
+                        logger);
+
+                _logger.Log("EmptyFileCleanupService created.");
+            }
 
             System.Console.CancelKeyPress +=
     OnCancelKeyPress;
 
-            _logger.Log("StageUploadService created.");
-        
         }
 
         private void OnCancelKeyPress(
@@ -218,27 +331,108 @@ _logger.Log("Creating StageUploadService...");
 
             _logger.Log("Health checks completed successfully.");
 
-            RunService(
-    "Inventory",
-    RunInventory);
+            // RunProcess-gated (2026-08-22, see notes/Config_Driven_Process.txt) - "Inventory" mode
+            // runs only this; "RenameAndStageUpload" mode skips it entirely (relying on whatever is
+            // already registered in Snowflake from a prior Inventory pass); "ALL" runs everything,
+            // unchanged from before this feature existed. ArchiveCleanup travels with Rename/
+            // StageUpload below, not with Inventory - it only acts on rows StageUploadService already
+            // marked ARCHIVED, independent of a fresh Inventory pass.
+            if (_config.RunProcessIncludesScanAndInventory())
+            {
+                RunService(
+        "Inventory",
+        RunInventory);
+            }
+            else
+            {
+                _logger.Log(
+                    "Inventory skipped (runProcess=" + _config.RunProcess + ").");
+            }
 
             if (_lifetime.IsShutdownRequested)
             {
                 return;
             }
 
-            RunService(
-                "Rename",
-                RunRename);
-
-            if (_lifetime.IsShutdownRequested)
+            // After Inventory, before anything is renamed or uploaded (2026-11-05): registered empty
+            // files are retired (copies deleted; since 2026-11-19 their DETAIL and activity rows are
+            // deleted too) so no later stage sees one.
+            if (_emptyFileCleanupService != null)
             {
-                return;
+                RunService(
+                    "Empty File Cleanup",
+                    RunEmptyFileCleanup);
+
+                if (_lifetime.IsShutdownRequested)
+                {
+                    return;
+                }
             }
 
-            RunService(
-                "Stage Upload",
-                RunStageUpload);
+            if (_config.RunProcessIncludesRenameAndStageUpload())
+            {
+                // FIRST in the phase (2026-09-16, notes/Revoke.md). A revoked file needs a human to
+                // re-approve it before any later stage can touch it, so the sooner it is back in the
+                // tree and back in Pending Review the better; and going first means the restore is
+                // done even if a later stage in this same pass fails.
+                RunService(
+                    "Revoke Restore",
+                    RunRevokedFileRestore);
+
+                if (_lifetime.IsShutdownRequested)
+                {
+                    return;
+                }
+
+                RunService(
+                    "Rename",
+                    RunRename);
+
+                if (_lifetime.IsShutdownRequested)
+                {
+                    return;
+                }
+
+                RunService(
+                    "Stage Upload",
+                    RunStageUpload);
+
+                if (_lifetime.IsShutdownRequested)
+                {
+                    return;
+                }
+
+                // Runs AFTER Stage Upload so a file the downstream load completed between the two
+                // is archived in the same pass, and BEFORE Archive Cleanup so anything archived here
+                // is immediately eligible for the retention sweep - the same ordering the old
+                // archive-inside-StageUpload behaviour effectively had (2026-09-01).
+                RunService(
+                    "Archive Completed",
+                    RunArchiveCompleted);
+
+                if (_lifetime.IsShutdownRequested)
+                {
+                    return;
+                }
+
+                RunService(
+                    "Reject Archive",
+                    RunRejectedFileArchive);
+
+                if (_lifetime.IsShutdownRequested)
+                {
+                    return;
+                }
+
+                RunService(
+                    "Archive Cleanup",
+                    RunArchiveCleanup);
+            }
+            else
+            {
+                _logger.Log(
+                    "Revoke Restore / Rename / Stage Upload / Reject Archive / Archive Cleanup skipped (runProcess=" + _config.RunProcess + ").");
+            }
 
             watch.Stop();
 
@@ -314,6 +508,11 @@ private void RunInventory()
     _inventoryService.Execute();
 }
 
+private void RunRevokedFileRestore()
+{
+    _revokedFileRestoreService.Execute();
+}
+
 private void RunRename()
 {
     _renameService.Execute();
@@ -322,6 +521,26 @@ private void RunRename()
 private void RunStageUpload()
 {
     _stageUploadService.Execute();
+}
+
+private void RunArchiveCompleted()
+{
+    _archiveCompletedService.Execute();
+}
+
+private void RunRejectedFileArchive()
+{
+    _rejectedFileArchiveService.Execute();
+}
+
+private void RunArchiveCleanup()
+{
+    _archiveCleanupService.Execute();
+}
+
+private void RunEmptyFileCleanup()
+{
+    _emptyFileCleanupService.Execute();
 }
 
         private void LogMetrics()
@@ -395,6 +614,22 @@ private void RunStageUpload()
 
             _logger.Log("");
 
+            _logger.Log("Archive Cleanup");
+
+            _logger.Log(
+                "Files Deleted    : " +
+                _statistics.ArchiveCleanup.FilesDeleted);
+
+            _logger.Log(
+                "Folders Deleted  : " +
+                _statistics.ArchiveCleanup.FoldersDeleted);
+
+            _logger.Log(
+                "Failed           : " +
+                _statistics.ArchiveCleanup.Failed);
+
+            _logger.Log("");
+
             _logger.Log("==============================================");
         }
 
@@ -410,6 +645,10 @@ _logger.Log("==================================================");
 _logger.Log("MEDUIT INGESTION WORKFLOW STARTED");
 _logger.Log("==================================================");
 _logger.Log("Started : " + DateTime.Now);
+// Which warehouse each half bills to: SQL via the connector uses snowflakeWarehouse; snow.exe
+// (stage copy/list/remove) uses the warehouse in the snowConnection profile of config.toml.
+_logger.Log("Warehouse (SQL) : " + _config.SnowflakeWarehouse);
+_logger.Log("Snow CLI connection : " + _config.SnowConnection + " (warehouse from that config.toml profile)");
 _logger.Log("");
         }
 

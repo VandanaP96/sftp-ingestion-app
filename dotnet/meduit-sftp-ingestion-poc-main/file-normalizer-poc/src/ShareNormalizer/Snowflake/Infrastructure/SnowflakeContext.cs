@@ -43,6 +43,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Infrastructure
 
                 Enabled = cfg.SnowflakeEnabled,
 
+    CommandTimeoutSeconds = cfg.SnowflakeCommandTimeoutSeconds,
+
     SnowCliPath = cfg.SnowCliPath,
 
     SnowConnection = cfg.SnowConnection,

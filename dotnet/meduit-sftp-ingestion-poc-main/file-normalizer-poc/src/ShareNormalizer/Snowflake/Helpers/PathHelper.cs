@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 
+using Meduit.ShareNormalizer;
+
 namespace Meduit.ShareNormalizer.Snowflake.Helpers
 {
     /// <summary>
@@ -43,6 +45,114 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
             return relative.TrimStart(
                 Path.DirectorySeparatorChar,
                 Path.AltDirectorySeparatorChar);
+        }
+
+        /// <summary>
+        /// The path RELATIVE to whichever of this server's own folder trees it lives under -
+        /// normalizedRoot, quarantineRoot, archiveRoot or archiveRejectRoot - or null when it is
+        /// under none of them. Added 2026-10-15 (notes/enableless_issue.md).
+        ///
+        /// Why this exists: every service that turned a stored path back into
+        /// System\Client\Enable\yyyy_MM did it by cutting a fixed number of characters off the
+        /// front (Substring(root.Length)) or by a plain string-prefix match, assuming the path was
+        /// under ONE particular root. Two real cases broke that assumption:
+        ///
+        ///   - A row registered by a DIFFERENT server (a dev exe pointed at the prod database):
+        ///     CURRENT_PATH was \\Newbusiness.rmp.local\NewBusinessProcessing\Meduit_Normalized\...
+        ///     and cutting E:\Meduit_Normalized\Normalized\organized's 40 characters off it produced
+        ///     the Landing stage path SING/SING_MEDUIT_NORMALIZED/NORMALIZED/ORGANIZED/MCD2/... -
+        ///     "SING" being the tail of "NewBusinessProces-sing".
+        ///   - A prod row whose file had already been archived (CURRENT_PATH under archiveRoot) and
+        ///     was re-approved: the same cut produced DRICKS LEGACY/..., PLEY DAILY (RCM20)/... .
+        ///
+        /// The match must land on a FOLDER BOUNDARY - production's archiveRoot is
+        /// E:\Meduit_Normalized\Archive and its archiveRejectRoot E:\Meduit_Normalized\ArchiveReject,
+        /// and a plain prefix test says the second is under the first. When roots are nested the
+        /// LONGEST match wins.
+        /// </summary>
+        public static string RelativeToServerRoot(
+            Config config,
+            string path,
+            out string matchedRoot)
+        {
+            matchedRoot = null;
+
+            if (config == null || string.IsNullOrWhiteSpace(path))
+                return null;
+
+            string candidate = NormalizeForRootMatch(path);
+
+            string best = null;
+
+            foreach (string configured in new[]
+                     {
+                         config.NormalizedRoot,
+                         config.QuarantineRoot,
+                         config.ArchiveRoot,
+                         config.ArchiveRejectRoot
+                     })
+            {
+                if (string.IsNullOrWhiteSpace(configured))
+                    continue;
+
+                string root = NormalizeForRootMatch(configured);
+
+                if (root.Length == 0)
+                    continue;
+
+                // The root folder itself counts (relative path ""), e.g. a file sitting directly in
+                // quarantineRoot.
+                bool under =
+                    string.Equals(candidate, root, StringComparison.OrdinalIgnoreCase) ||
+                    (candidate.Length > root.Length + 1 &&
+                     candidate.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase));
+
+                if (under && (best == null || root.Length > best.Length))
+                    best = root;
+            }
+
+            if (best == null)
+                return null;
+
+            matchedRoot = best;
+
+            return candidate.Length == best.Length ? "" : candidate.Substring(best.Length + 1);
+        }
+
+        /// <summary>True when <paramref name="path"/> lies inside one of this server's own trees.</summary>
+        public static bool IsUnderServerRoot(
+            Config config,
+            string path)
+        {
+            string ignored;
+
+            return RelativeToServerRoot(config, path, out ignored) != null;
+        }
+
+        /// <summary>
+        /// The message every service uses when it refuses to act on a row whose file lives outside
+        /// this server's trees, so the log and ERROR_MESSAGE read the same everywhere.
+        /// </summary>
+        public static string ForeignPathMessage(
+            string path)
+        {
+            return "'" + path + "' is not under this server's normalizedRoot, quarantineRoot, "
+                   + "archiveRoot or archiveRejectRoot - the row was registered by a different server "
+                   + "or configuration (e.g. a dev run pointed at this database), so this server will "
+                   + "not stage, move or archive it.";
+        }
+
+        private static string NormalizeForRootMatch(
+            string path)
+        {
+            string s = path.Trim().Replace('/', '\\');
+
+            if (s.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                s = @"\\" + s.Substring(8);
+            else if (s.StartsWith(@"\\?\", StringComparison.Ordinal))
+                s = s.Substring(4);
+
+            return s.TrimEnd('\\');
         }
 
         /// <summary>
@@ -118,9 +228,12 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
             if (string.IsNullOrWhiteSpace(folder))
                 return;
 
-            if (!Directory.Exists(folder))
+            string longFolder =
+                LongPath.ToLongPathSafe(folder);
+
+            if (!Directory.Exists(longFolder))
             {
-                Directory.CreateDirectory(folder);
+                Directory.CreateDirectory(longFolder);
             }
         }
 
@@ -170,6 +283,60 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
             return info == null
                 ? ""
                 : info.FullName;
+        }
+
+        /// <summary>
+        /// Deletes the folder a file has just been moved OUT of, if that folder is now completely
+        /// empty. Added 2026-09-03 (notes/Folder_Cleanup.md): archiving the last file out of a
+        /// year-month folder used to leave the empty folder behind indefinitely.
+        ///
+        /// Deliberately narrow, in two ways:
+        ///
+        ///   - It removes ONLY that one folder, never cascading up to the enable or client folder.
+        ///     Removing those is part of the one-time <see cref="EmptyFolderCleanup"/>, which knows
+        ///     to check the quarantine tree before deciding; a routine archive move does not.
+        ///
+        ///   - It touches nothing in the database. The FILE_BATCH_FOLDER row must stay, because
+        ///     FILE_BATCH_DETAIL rows still reference its FOLDER_ID and those rows are the audit
+        ///     trail for files that really did ship. This was called out explicitly in the
+        ///     requirement: "delete the physical folder also don't delete it in the table because it
+        ///     will have details record under the folder id".
+        ///
+        /// Best-effort throughout - a failure here is cosmetic and must never fail an archive
+        /// operation that has already succeeded.
+        /// </summary>
+        public static void DeleteFolderIfEmpty(string formerFilePath, Logger logger)
+        {
+            try
+            {
+                string folder = Path.GetDirectoryName(formerFilePath);
+
+                if (string.IsNullOrWhiteSpace(folder))
+                    return;
+
+                string longFolder = LongPath.ToLongPathSafe(folder);
+
+                if (!Directory.Exists(longFolder))
+                    return;
+
+                // Any entry at all - file or subfolder - and it stays.
+                if (Directory.EnumerateFileSystemEntries(longFolder).GetEnumerator().MoveNext())
+                    return;
+
+                Directory.Delete(longFolder);
+
+                if (logger != null)
+                    logger.Log("Removed the now-empty folder '" + folder + "'.");
+            }
+            catch (Exception ex)
+            {
+                if (logger != null)
+                {
+                    logger.Log(
+                        "Could not remove the now-empty folder for '" + formerFilePath
+                        + "' : " + ex.Message);
+                }
+            }
         }
     }
 }
