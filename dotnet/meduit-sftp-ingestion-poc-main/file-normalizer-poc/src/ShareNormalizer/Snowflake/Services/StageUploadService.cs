@@ -7,6 +7,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Globalization;
@@ -511,6 +512,8 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
 
             Directory.CreateDirectory(tempFolder);
 
+            ClearUnregisteredStageCopy(target);
+
             string tempFile =
                 Path.Combine(
                     tempFolder,
@@ -539,6 +542,90 @@ namespace Meduit.ShareNormalizer.Snowflake.Services
                 try { Directory.Delete(tempFolder); }
                 catch { }
             }
+        }
+
+        /// <summary>
+        /// 2026-12-28 (user report MCD3_VALLEY_CHILDRENS VCHELNB DETAIL_ID 785353): the stage's directory table still held
+        /// this exact path from an earlier upload (2026-11-25) whose run had since been deleted by a client purge. The PUT
+        /// of the same bytes changed nothing the directory refresh could see (same path, same MD5), so the stream never
+        /// raised an INSERT, LANDING_REGISTER never registered the file, and it sat STAGED with no landing run and no audit.
+        /// When the directory table already knows this path and no landing run is registered for it, the stale copy is
+        /// removed and the directory refreshed BEFORE the PUT, so the upload arrives as a new file. A path a run is
+        /// registered for is left alone (re-sending a registered file is not a new load - unchanged behaviour). Best
+        /// effort: a failed check is logged and the upload goes ahead as before.
+        /// </summary>
+        private void ClearUnregisteredStageCopy(
+    StageTarget target)
+        {
+            if (target == null || string.IsNullOrEmpty(target.Folder) || string.IsNullOrEmpty(target.FileName))
+            {
+                return;
+            }
+
+            SnowflakeConfig cfg = _context.Config;
+            string stage = (cfg.Stage ?? "").Contains(".") ? cfg.Stage : cfg.Database + "." + cfg.Schema + "." + cfg.Stage;
+            string relative = target.Folder.Trim('/') + "/" + target.FileName;
+            string literal = relative.Replace("'", "''");
+
+            try
+            {
+                string known;
+                string registered;
+
+                lock (_databaseLock)
+                {
+                    known = _sqlExecutor.ExecuteScalar(
+                        "SELECT COUNT(*) FROM DIRECTORY(@" + stage + ") WHERE RELATIVE_PATH = '" + literal + "'");
+
+                    if ((known ?? "0").Trim() == "0")
+                    {
+                        return;
+                    }
+
+                    registered = _sqlExecutor.ExecuteScalar(
+                        "SELECT COUNT(*) FROM " + cfg.Database + "." + cfg.Schema + ".CTL_LANDING_LOAD WHERE SOURCE_FILE_NAME = '" + literal + "'");
+                }
+
+                if ((registered ?? "0").Trim() != "0")
+                {
+                    return;
+                }
+
+                _logger.Log("STAGE COPY : " + relative + " is already in the Landing stage with no landing run registered for it "
+                            + "(an earlier upload whose run was removed). Removing it and refreshing the stage first, so this upload "
+                            + "is seen as a new file.");
+
+                lock (_databaseLock)
+                {
+                    _sqlExecutor.ExecuteSql(
+                        "REMOVE @" + stage + "/" + target.Folder.Trim('/') + "/ PATTERN = '.*/" + RegexLiteral(target.FileName).Replace("'", "''") + "'");
+                    _sqlExecutor.ExecuteSql("ALTER STAGE " + stage + " REFRESH");
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Log("STAGE COPY : could not check " + relative + " for an earlier unregistered copy (" + ex.Message
+                            + "); uploading as before.");
+            }
+        }
+
+        /// <summary>A file name as a POSIX regex matching only itself (Snowflake PATTERN), backslashes doubled for the SQL literal.</summary>
+        internal static string RegexLiteral(
+    string name)
+        {
+            StringBuilder sb = new StringBuilder();
+
+            foreach (char c in name ?? "")
+            {
+                if (".[]{}()*+?^$|\\".IndexOf(c) >= 0)
+                {
+                    sb.Append("\\\\");
+                }
+
+                sb.Append(c);
+            }
+
+            return sb.ToString() + "$";
         }
 
         private void UploadFileToStage(
@@ -848,6 +935,18 @@ _logger.Log(
                 fileName,
                 @"(?<!\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(\d{2})(?!\d)",
                 "MMddyy");
+
+            //
+            // MMDD.YY / MMDD_YY / MMDD-YY (2026-12-28, MCD3_APSMED "FOOH0112.26": the year is the file's extension). The
+            // intake scan already read these (DATE_PATTERN 0112.26); the stage name fell back to the file's modified date.
+            // PROD census 2026-12-28: only APSMED's 85 files have a name that no rule above reads and this one does.
+            //
+            AddDatesFromRegex(
+                dates,
+                fileName,
+                @"(?<!\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])[._-](\d{2})(?!\d)",
+                "MMdd-yy",
+                true);
 
             AddMonthNameDates(
                 dates,
@@ -1263,6 +1362,99 @@ _logger.Log(
             public string YearMonth;     // 2026_08
             public string[] Deeper;      // anything below year_month (not expected)
             public bool EnableLess;
+        }
+
+        /// <summary>A stage target as BulkLoader sees it (StageTarget is private to this service).</summary>
+        internal sealed class PlannedTarget
+        {
+            public string Folder;
+            public string FileName;
+            public string FullPath;
+            public string Origin;
+            public string Error;
+            public bool Postpone;
+            public bool Routed;
+            public List<string> CopyFolders = new List<string>();
+        }
+
+        /// <summary>
+        /// The stage folder and file name each job would be uploaded to, built by exactly the code the upload
+        /// uses (PrepareTargets: routes, CFG_ENABLE mapping, legacy fallback), with nothing uploaded and no row
+        /// changed. Used by BulkLoader's plan (2026-12-09).
+        /// </summary>
+        /// <summary>
+        /// BulkLoader: stage ONE file the caller has already claimed (INGESTION_STATUS BULK_IN_PROGRESS, so this
+        /// server's scheduled pass never selects or recovers it) and registered. The same target resolution,
+        /// validation, temp copy and PUT as ProcessUpload; refuses when the target is not the one the caller planned
+        /// (the plan and the upload must agree on the folder and name) or when a route copies the file to several
+        /// clients. Returns the stage path. The caller owns the claim, the File Intake write-back and any failure.
+        /// </summary>
+        internal string BulkUpload(
+            StageUploadJob job,
+            string expectedFullPath)
+        {
+            Dictionary<long, StageTarget> targets =
+                PrepareTargets(new List<StageUploadJob> { job });
+
+            StageTarget target;
+            targets.TryGetValue(job.DetailId, out target);
+            if (target == null || target.Error != null)
+            {
+                throw new ApplicationException(
+                    target == null ? "The Landing stage folder could not be resolved." : target.Error);
+            }
+
+            if (target.Copies != null && target.Copies.Count > 0)
+            {
+                throw new ApplicationException("A name route copies this file to several clients; approve it in the app.");
+            }
+
+            if (!string.Equals(target.FullPath, expectedFullPath, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ApplicationException(
+                    "The stage target changed since the plan (" + target.FullPath + " instead of " + expectedFullPath + ").");
+            }
+
+            ValidateJob(job);
+            UploadToStage(job, target);
+            return target.FullPath;
+        }
+
+        /// <summary>BulkLoader: File Intake's upload write-back (STAGE_PATH, STAGE_FILE_NAME, INPIPELINE / STAGED) plus
+        /// the UPLOAD activity row, exactly as a finished ProcessUpload writes them.</summary>
+        internal void BulkFinishUpload(
+            StageUploadJob job,
+            string fullPath,
+            string fileName)
+        {
+            lock (_databaseLock)
+            {
+                if (!_detailRepository.FinishUpload(job.DetailId, fullPath, fileName))
+                {
+                    throw new ApplicationException("Unable to update upload metadata.");
+                }
+
+                _activityRepository.InsertBatchTransaction(
+                    new List<ActivityRecord> { CreateActivity(job.DetailId, "UPLOAD", "SUCCESS", "Upload completed (BulkLoader)") });
+            }
+        }
+
+        internal Dictionary<long, PlannedTarget> PlanTargets(
+            List<StageUploadJob> jobs)
+        {
+            return PrepareTargets(jobs).ToDictionary(
+                kv => kv.Key,
+                kv => new PlannedTarget
+                {
+                    Folder = kv.Value.Folder,
+                    FileName = kv.Value.FileName,
+                    FullPath = kv.Value.FullPath,
+                    Origin = kv.Value.Origin,
+                    Error = kv.Value.Error,
+                    Postpone = kv.Value.Postpone,
+                    Routed = kv.Value.Routed,
+                    CopyFolders = (kv.Value.Copies ?? new List<StageTarget>()).Select(c => c.Folder).ToList()
+                });
         }
 
         private Dictionary<long, StageTarget> PrepareTargets(
@@ -1746,7 +1938,7 @@ _logger.Log(
             }
 
             DateTime businessDate =
-                ExtractBestDate(
+                job.BusinessDateOverride ?? ExtractBestDate(
                     job.CurrentFileName,
                     File.GetLastWriteTime(LongPath.ToLongPathSafe(job.CurrentPath)));
 

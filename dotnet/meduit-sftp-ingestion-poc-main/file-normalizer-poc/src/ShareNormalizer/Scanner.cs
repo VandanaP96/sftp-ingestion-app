@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.Concurrent;
 using System.IO;
@@ -25,7 +25,7 @@ namespace Meduit.ShareNormalizer
     ///   &lt;out&gt;\copied-hashes.txt    (SHA-256 of every copied file, cross-run dedup record)
     ///   &lt;out&gt;\checkpoint.txt       (completed folders, deleted on a clean full run - see ScanCheckpoint)
     /// </summary>
-    internal sealed class Scanner
+    internal sealed partial class Scanner
     {
         /// <summary>
         /// What the scan actually did for ONE client - the "what happened" side of the client/enable
@@ -987,6 +987,16 @@ namespace Meduit.ShareNormalizer
             {
                 string system = t[0], client = t[1], enable = t[2];
 
+                // This pass places a file from BEFORE minYear. A client whose FILE_LIST patterns
+                // changed forward-only keeps its earlier months as they are, so it is not given an
+                // older file under the new patterns (2026-12-15, patternChangeForwardOnly).
+                if (_catalog != null && _catalog.HasPatternChange(system, client))
+                {
+                    _log.Log("WEAK ENABLE : " + system + " / " + client + " / " + enable
+                             + " - its FILE_LIST patterns changed forward-only; no older file is placed.");
+                    continue;
+                }
+
                 try
                 {
                     EnableTreeSurvey.Stats s = survey.Get(system, client, enable);
@@ -1309,8 +1319,11 @@ namespace Meduit.ShareNormalizer
                     // extension override here, CHILDRENS' HOSPITAL LOS ANGELES stayed unnormalized
                     // even after its "CMR1.XXX" wildcard row was fixed: its real file is
                     // "CMR1.102", and ".102" is not in dataExtensions (2026-09-01).
+                    FileListCatalog fileCatalog =
+                        CatalogForPath(dirSegs, path);
+
                     bool confident =
-                        _catalog.HasConfidentPatternMatch(dirSegs, cov.System, name);
+                        fileCatalog.HasConfidentPatternMatch(dirSegs, cov.System, name);
 
                     // excludeFilePatterns is absolute here too - see ProcessFile.
                     if (_classifier.IsExcludedByFilePattern(name)) continue;
@@ -1319,7 +1332,7 @@ namespace Meduit.ShareNormalizer
                     if (_classifier.IsExcluded(name) && !confident) continue;
 
                     EnableResolution r =
-                        _catalog.PreviewEnable(dirSegs, cov.System, name);
+                        fileCatalog.PreviewEnable(dirSegs, cov.System, name);
 
                     // Nothing matched by NAME - so this file is not this client's to place, and this
                     // pass says nothing about it.
@@ -1509,6 +1522,21 @@ namespace Meduit.ShareNormalizer
                 return false;
             }
 
+            // An archive: its files are placed, never the archive (2026-12-15).
+            if (IsArchiveFile(best.File.Name))
+            {
+                ArchivePlacement ap = PlaceArchiveMembers(
+                    best.Path, best.File, new string[0], cov.System, client, best.Enable, best.ClientCode,
+                    "INPUT_MAYBE", ym, inv, "COPIED_MINYEAR_FALLBACK");
+
+                if (ap.Status != ArchiveStatus.Ok || ap.Placed == 0)
+                    return false;
+
+                _log.Log("MINYEAR FALLBACK : placed " + ap.Placed + " file(s) from archive '" + best.File.Name + "' (" + ym + ") into enable '" + best.Enable + "'.");
+                c.IncrementCopied();
+                return true;
+            }
+
             try
             {
                 lock (GetDestinationLock(destPath))
@@ -1517,7 +1545,7 @@ namespace Meduit.ShareNormalizer
                         return false;
 
                     Directory.CreateDirectory(LongPath.ToLongPathSafe(destDir));
-                    CopyFileAtomically(best.Path, destPath);
+                    CopyIntoTree(best.Path, destPath, cov.System, client, best.Enable, null);
                 }
             }
             catch (Exception ex)
@@ -1987,7 +2015,7 @@ namespace Meduit.ShareNormalizer
                         }
 
                         Directory.CreateDirectory(LongPath.ToLongPathSafe(twinDir));
-                        CopyFileAtomically(sourcePath, resolvedTwin);
+                        CopyIntoTree(sourcePath, resolvedTwin, system, client, safeTwin, sha);
 
                         _destOccupants[resolvedTwin.ToLowerInvariant()] =
                             new DestOccupant
@@ -2065,13 +2093,21 @@ namespace Meduit.ShareNormalizer
             }
 
             Directory.CreateDirectory(LongPath.ToLongPathSafe(_organizedRoot));
+            // Read in order: a "-<key>" line FORGETS a key recorded earlier (2026-12-16, see
+            // ForgetSourcesOfNormalizedFiles), and a later plain line records it again.
             if (File.Exists(LongPath.ToLongPathSafe(_seenPath)))
                 foreach (string h in File.ReadAllLines(LongPath.ToLongPathSafe(_seenPath)))
 {
-    if (!string.IsNullOrWhiteSpace(h))
-    {
-        _seen.TryAdd(h.Trim(), 0);
-    }
+    if (string.IsNullOrWhiteSpace(h))
+        continue;
+
+    string key = h.Trim();
+    byte ignored;
+
+    if (key.StartsWith("-", StringComparison.Ordinal))
+        _seen.TryRemove(key.Substring(1), out ignored);
+    else
+        _seen.TryAdd(key, 0);
 }
 
             _seenWriter =
@@ -2222,6 +2258,10 @@ namespace Meduit.ShareNormalizer
             HashSet<string> sources =
                 new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+            // The copied-hashes.txt keys ("<sha>|<destination>") of the removed copies.
+            HashSet<string> seenKeys =
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             try
             {
                 if (File.Exists(_inventoryPath))
@@ -2247,6 +2287,9 @@ namespace Meduit.ShareNormalizer
                                 !string.IsNullOrWhiteSpace(cells[12]))
                             {
                                 sources.Add(cells[12].Trim());
+
+                                if (!string.IsNullOrWhiteSpace(cells[11]))
+                                    seenKeys.Add(cells[11].Trim() + "|" + cells[13].Trim().ToLowerInvariant());
                             }
                         }
                     }
@@ -2277,10 +2320,30 @@ namespace Meduit.ShareNormalizer
                 }
             }
 
+            // ...and copied-hashes.txt (2026-12-16, notes/pass_run). Without this the forgotten
+            // source was re-evaluated but then skipped as SKIPPED_DUPLICATE, because its
+            // "<sha>|<destination>" key still said the content was at a destination the reconciler
+            // had just emptied - so a file removed by one rule could never come back when a later
+            // rule (or a corrected pattern) said it belongs there. Seen with Tulane: its 2026 files,
+            // removed as condition-only matches, stayed out after confirmedFilePatterns named them.
+            int keysForgotten = 0;
+
+            foreach (string key in seenKeys)
+            {
+                byte ignored;
+
+                if (_seen.TryRemove(key, out ignored))
+                {
+                    _seenWriter.WriteLine("-" + key);
+                    keysForgotten++;
+                }
+            }
+
             _log.Log(string.Format(
                 "RECONCILE : {0} removed file(s) traced to {1} source file(s); those sources (and {2} "
-                + "source folder(s)) will be re-evaluated by this run's scan under the current rules.",
-                removedNormalizedPaths.Count, sources.Count, folders));
+                + "source folder(s)) will be re-evaluated by this run's scan under the current rules "
+                + "({3} copied-hashes.txt key(s) forgotten).",
+                removedNormalizedPaths.Count, sources.Count, folders, keysForgotten));
         }
 
         private static string MapAcrossRoots(string fullPath, string fromRoot, string toRoot)
@@ -2409,6 +2472,11 @@ namespace Meduit.ShareNormalizer
         counts.cacheSkippedFolders,
         counts.noEnablePattern,
         counts.empty));
+
+    _log.Log(
+        string.Format(
+            "SCAN archives extracted={0} filesFromArchives={1} passwordsRemoved={2} passwordsNotRemoved={3}",
+            _archivesExtracted, _archiveMembersPlaced, _passwordsRemoved, _passwordsNotRemoved));
 
     LogFullySkippedClients();
 
@@ -2656,7 +2724,12 @@ namespace Meduit.ShareNormalizer
                     // matched and the folder was skipped wholesale, so the file was never retried on
                     // that server - while a server that happened not to hit the hiccup had it. That is
                     // one concrete way two servers running the same exe drift apart.
-                    if (!unchanged && folderErrors == 0)
+                    // ...and never while FILE_LIST.xlsx is not loaded (2026-12-15): every file is then
+                    // SKIPPED_NO_CLIENT for want of a workbook, not because of anything in the folder.
+                    // Recording that as "done" would keep the folder skipped after the workbook is
+                    // back whenever the workbook file itself is unchanged (e.g. a reader that could not
+                    // open it, fixed by a newer exe).
+                    if (!unchanged && folderErrors == 0 && _catalog != null)
                     {
                         _folderCache.MarkFolderDone(dir, files.Count);
                     }
@@ -2724,6 +2797,16 @@ namespace Meduit.ShareNormalizer
                             {
                                 _log.Log("Not pruned as a date folder : '" + sub + "' - '" + leaf
                                          + "' is a FILE_LIST folder name, its digits are not a date.");
+                            }
+                            // ...or when it sits inside a LATER year / date-stamp folder
+                            // (2026-12-16, notes/pass_run): "...\2026\012726\101625" names the period
+                            // of files processed on 27 Jan 2026, so the files are dated by the
+                            // enclosing folders (Classifier.TryResolveDateFolder) and the recency
+                            // filter judges them on that - Tulane's 2026 files were pruned here.
+                            else if (dateStampYear < EnclosingDateYearOf(sub, src))
+                            {
+                                _log.Log("Not pruned as a date folder : '" + sub + "' - '" + leaf
+                                         + "' is older than the year/date folder it sits in, so its files are dated by that folder.");
                             }
                             else
                             {
@@ -2794,8 +2877,9 @@ namespace Meduit.ShareNormalizer
             HashSet<string> rowsWithAnAcceptingFile =
                 new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            Dictionary<string, RowExtensionFit> extensionByPath =
-                new Dictionary<string, RowExtensionFit>(StringComparer.OrdinalIgnoreCase);
+            // Every file attributable to a row, in folder order - judged in a second pass, once
+            // it is known which rows have a file of the row's own extension.
+            List<RowCandidate> candidates = new List<RowCandidate>();
 
             foreach (string path in files)
             {
@@ -2847,7 +2931,7 @@ namespace Meduit.ShareNormalizer
 
                 try
                 {
-                    resolution = _catalog.PreviewEnable(dirSegs, system, name);
+                    resolution = CatalogForPath(dirSegs, path).PreviewEnable(dirSegs, system, name);
                 }
                 catch
                 {
@@ -2872,30 +2956,55 @@ namespace Meduit.ShareNormalizer
                 // Record, per row, whether ANY file in this folder actually satisfies the row's
                 // declared extension. Only if one does may the mismatched files be dropped; if none
                 // does, the workbook's extension is simply stale and the name match stands.
-                if (PatternMatcher.RowAcceptsExtensionFor(resolution.Entry, name))
+                bool accepts = PatternMatcher.RowAcceptsExtensionFor(resolution.Entry, name);
+
+                if (accepts)
                     rowsWithAnAcceptingFile.Add(rowKey);
 
-                extensionByPath[path] =
-                    new RowExtensionFit
+                candidates.Add(
+                    new RowCandidate
                     {
+                        Path = path,
                         RowKey = rowKey,
-                        Accepts = PatternMatcher.RowAcceptsExtensionFor(resolution.Entry, name)
-                    };
+                        Accepts = accepts,
+                        Tier =
+                            new RowBest
+                            {
+                                IsExact = resolution.IsExactMatch,
+                                Score = resolution.Score,
+                                ExtensionRank =
+                                    RankExtension(
+                                        Path.GetExtension(name),
+                                        // See FileEntry.EffectiveExtension (2026-09-02) - inherits a
+                                        // sibling row's extension when this row declares none, so the
+                                        // per-folder winner agrees with PatternRowLockRegistry's ranking.
+                                        resolution.Entry.EffectiveExtension
+                                            ?? resolution.Entry.LiteralExtension),
+                            }
+                    });
+            }
 
-                RowBest current =
-                    new RowBest
-                    {
-                        IsExact = resolution.IsExactMatch,
-                        Score = resolution.Score,
-                        ExtensionRank =
-                            RankExtension(
-                                Path.GetExtension(name),
-                                // See FileEntry.EffectiveExtension (2026-09-02) - inherits a
-                                // sibling row's extension when this row declares none, so the
-                                // per-folder winner agrees with PatternRowLockRegistry's ranking.
-                                resolution.Entry.EffectiveExtension
-                                    ?? resolution.Entry.LiteralExtension),
-                    };
+            // Second pass: the extension rule FIRST, then the contest among what is left
+            // (2026-12-16, notes/pass_run). The two used to run the other way round - the score
+            // contest over every file, then the extension rule over the result - and they could
+            // cancel each other out: Tulane's row is "TULANEplacement_MMDDYYYY.XLSX", and in every
+            // 2026 folder "TULANE 042926.csv" (40%) beat the client's real
+            // "TULANE-PROFILE-...AllocatedChargeDetail_4292026.xlsx" (10%) on score, then lost
+            // itself because the row names .xlsx. Both lost, so nothing of the folder was placed -
+            // for every client where a by-product in the wrong format outscores the real file.
+            // A file the row does not accept, while a sibling does, is out of the contest; it can
+            // no longer eliminate the file the row does accept.
+            foreach (RowCandidate cand in candidates)
+            {
+                if (!cand.Accepts && rowsWithAnAcceptingFile.Contains(cand.RowKey))
+                {
+                    losers.Add(cand.Path);
+                    continue;
+                }
+
+                string path = cand.Path;
+                string rowKey = cand.RowKey;
+                RowBest current = cand.Tier;
 
                 RowBest existing;
 
@@ -2962,35 +3071,28 @@ namespace Meduit.ShareNormalizer
                 }
             }
 
-            // Finally, the sibling-conditional extension rule. A file whose extension the row does
-            // NOT accept loses ONLY when some sibling in this folder does accept it - that is the
-            // HOOPESTON case (".xlsx" present, so the ".csv" goes). Where no sibling satisfies the
-            // row, the declared extension is stale and the name match stands, which is what keeps
-            // RIVERSIDE MILLER REHABILITATION and GREAT LAKES ENERGY (both ".XLSX" rows sending only
-            // ".csv") from disappearing entirely. Confirmed with the user 2026-09-03.
-            foreach (KeyValuePair<string, RowExtensionFit> fit in extensionByPath)
-            {
-                if (fit.Value.Accepts)
-                    continue;
-
-                if (!rowsWithAnAcceptingFile.Contains(fit.Value.RowKey))
-                    continue;
-
-                if (!losers.Contains(fit.Key))
-                    losers.Add(fit.Key);
-            }
-
             return losers;
         }
 
         /// <summary>
-        /// One file's extension fit against the pattern row it resolved to - see
-        /// SelectLosersByPatternRow's closing block.
+        /// The latest year named by the year / date-stamp folders ENCLOSING <paramref name="folder"/>
+        /// (between the source root and it) - see Classifier.EnclosingDateYear. 0 when none.
         /// </summary>
-        private sealed class RowExtensionFit
+        private int EnclosingDateYearOf(string folder, string src)
         {
+            string trimmed = folder.TrimEnd('\\', '/');
+            string rel = trimmed.Length > src.Length ? trimmed.Substring(src.Length).TrimStart('\\', '/') : "";
+            string[] segs = rel.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            return segs.Length == 0 ? 0 : _classifier.EnclosingDateYear(segs, segs.Length - 1);
+        }
+
+        /// <summary>One file attributable to a pattern row - see SelectLosersByPatternRow.</summary>
+        private sealed class RowCandidate
+        {
+            public string Path;
             public string RowKey;
             public bool Accepts;
+            public RowBest Tier;
         }
 
         private sealed class RowBest
@@ -3065,6 +3167,32 @@ namespace Meduit.ShareNormalizer
             return !failed;
         }
 
+        /// <summary>
+        /// The catalog for a source file's year_month bucket (see FileListCatalog.ForMonth). Reads the
+        /// file's Date Modified only when some client's patterns changed forward-only.
+        /// </summary>
+        private FileListCatalog CatalogForPath(string[] dirSegs, string path)
+        {
+            if (_catalog == null || _catalog.ForwardOnlyClientCount == 0)
+                return _catalog;
+
+            try
+            {
+                return _catalog.ForMonth(SafeYearMonth(dirSegs, new FileInfo(LongPath.ToLongPathSafe(path))));
+            }
+            catch
+            {
+                return _catalog;
+            }
+        }
+
+        /// <summary>The year_month bucket of a source file, or null when it cannot be worked out.</summary>
+        private string SafeYearMonth(string[] dirSegs, FileInfo file)
+        {
+            try { return _classifier.ResolveYearMonth(dirSegs, file.Name, file.LastWriteTime); }
+            catch { return null; }
+        }
+
         private void ProcessFileCore(string path, string src, SourceSpec source, InventoryWriter inv, Counts c, HashSet<string> losers, ref bool failed)
         {
             int scanned =
@@ -3118,6 +3246,14 @@ namespace Meduit.ShareNormalizer
                     return;
                 }
                 string client = Classifier.SafeName(clientRaw);
+
+                // The file's year_month bucket, and the catalog for it: a client whose FILE_LIST
+                // patterns changed is judged by the patterns that applied to that month
+                // (2026-12-15, patternChangeForwardOnly - see FilePatternControl.cs).
+                string fileYm = SafeYearMonth(dirSegs, file);
+
+                FileListCatalog fileCatalog =
+                    _catalog == null ? null : _catalog.ForMonth(fileYm);
 
                 // A 0-byte file has no data to load (2026-11-05, Config.SkipEmptyFiles): it is never
                 // copied into the normalized tree, so Inventory never registers it and nothing
@@ -3204,7 +3340,7 @@ if (!_classifier.IsAllowedExtension(file.Name))
     // excludeFilePatterns (.msg/.zip/.gz) is checked separately below and stays absolute.
     bool extensionNotConfiguredButExpected =
         _catalog != null &&
-        _catalog.HasConfidentPatternMatch(dirSegs, system, file.Name);
+        fileCatalog.HasConfidentPatternMatch(dirSegs, system, file.Name);
 
     if (extensionNotConfiguredButExpected)
     {
@@ -3227,7 +3363,7 @@ if (!_classifier.IsAllowedExtension(file.Name))
     // 01.07.2026.xlsm" matches its only pattern exactly, but .xlsm is not configured, and
     // the report blamed the pattern instead of the extension (2026-08-29).
     if (_catalog != null &&
-        _catalog.HasConfidentPatternMatch(dirSegs, system, file.Name))
+        fileCatalog.HasConfidentPatternMatch(dirSegs, system, file.Name))
     {
         System.Threading.Interlocked.Increment(
             ref Coverage(system, client).ExtensionButMatched);
@@ -3283,7 +3419,7 @@ if (!_classifier.IsAllowedExtension(file.Name))
                     bool markerIsPartOfClientPattern =
                         marker != null &&
                         _catalog != null &&
-                        _catalog.PatternsContainMarker(dirSegs, system, marker);
+                        fileCatalog.PatternsContainMarker(dirSegs, system, marker);
 
                     // The override only ever applies to an outputFileMarkers hit. An
                     // excludeFilePatterns hit has already returned above, unconditionally, so a
@@ -3293,7 +3429,7 @@ if (!_classifier.IsAllowedExtension(file.Name))
                         marker != null &&
                         (markerIsPartOfClientPattern ||
                          (_catalog != null &&
-                          _catalog.HasConfidentPatternMatch(dirSegs, system, file.Name)));
+                          fileCatalog.HasConfidentPatternMatch(dirSegs, system, file.Name)));
 
                     if (!patternOverridesExclusion)
                     {
@@ -3342,7 +3478,7 @@ if (!_classifier.IsAllowedExtension(file.Name))
         if (_catalog != null)
         {
             resolution =
-                _catalog.ResolveEnable(
+                fileCatalog.ResolveEnable(
                     dirSegs,
                     system,
                     file.Name);
@@ -3424,6 +3560,13 @@ if (!_classifier.IsAllowedExtension(file.Name))
                 return;
             }
 
+            // An archive is never placed itself - its files are (2026-12-15, see ScannerArchive.cs).
+            if (IsArchiveFile(file.Name))
+            {
+                ProcessArchive(path, file, dirSegs, system, client, enable, feedName, clientCode, kind, fileYm, resolution, inv, c, ref failed);
+                return;
+            }
+
             // A CONDITION-ONLY match (2026-11-19, Config.MinYearFallbackForWeakEnables): placed
             // without a real pattern match - the filename keyword guess, the single-enable
             // permissive placement, or a best score below the threshold.
@@ -3481,12 +3624,18 @@ if (!_classifier.IsAllowedExtension(file.Name))
             }
         }
 
+        if (IsArchiveFile(file.Name))
+        {
+            ProcessArchive(path, file, dirSegs, system, client, enable, feedName, clientCode, kind, fileYm, resolution, inv, c, ref failed);
+            return;
+        }
+
         string sha = null, normalized = "", action;
 
                 // Where this file is headed, worked out BEFORE the content-dedup check below so that
                 // check can be scoped to the destination rather than being share-wide (see there).
                 string plannedYm =
-                    _classifier.ResolveYearMonth(dirSegs, file.Name, file.LastWriteTime);
+                    fileYm ?? _classifier.ResolveYearMonth(dirSegs, file.Name, file.LastWriteTime);
 
                 string plannedDestDir =
                     string.IsNullOrWhiteSpace(feedName)
@@ -3652,7 +3801,7 @@ if (!_classifier.IsAllowedExtension(file.Name))
                             else
                             {
                                 Directory.CreateDirectory(LongPath.ToLongPathSafe(destDir));
-                                CopyFileAtomically(path, resolvedPath);
+                                CopyIntoTree(path, resolvedPath, system, client, feedName, sha);
                                 AppendSeenHash(dedupKey);
                                 normalized = resolvedPath;
                                 action = "COPIED"; c.IncrementCopied();
@@ -3953,13 +4102,19 @@ if (!_classifier.IsAllowedExtension(file.Name))
                 if (!existing.Exists)
                     return false;
 
-                if (existing.Length != incoming.Length)
+                // A file whose password was removed on the way in differs from its source byte for
+                // byte, but it IS the same file (2026-12-15, see ArchiveMemberRegistry's U lines).
+                ArchiveMemberRegistry reg = ArchiveMemberRegistry.Current;
+                bool mayBeUnlocked = reg != null && reg.HasUnlockedFormOf(incomingSha);
+
+                if (existing.Length != incoming.Length && !mayBeUnlocked)
                     return false;
 
                 string existingSha =
                     HashUtil.Sha256File(destPath);
 
-                return string.Equals(existingSha, incomingSha, StringComparison.OrdinalIgnoreCase);
+                return string.Equals(existingSha, incomingSha, StringComparison.OrdinalIgnoreCase)
+                    || (mayBeUnlocked && reg.IsUnlockedFormOf(existingSha, incomingSha));
             }
             catch (Exception ex)
             {

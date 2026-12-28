@@ -29,16 +29,17 @@ namespace Meduit.ShareNormalizer
         public static List<XlsxSheet> Read(string path)
         {
             var result = new List<XlsxSheet>();
-            using (var fs = File.OpenRead(path))
+            // Shared read: FILE_LIST.xlsx is often still open in Excel (2026-12-24, see TruthFiles).
+            using (var fs = new MemoryStream(TruthFiles.ReadAllBytesShared(path)))
             using (var zip = new ZipArchive(fs, ZipArchiveMode.Read))
             {
-                string[] shared = LoadSharedStrings(zip);
                 var relMap = LoadRels(zip);                  // rId -> "worksheets/sheetN.xml"
+                string[] shared = LoadSharedStrings(zip, relMap);
                 foreach (var s in LoadSheetList(zip))        // (name, rId) in workbook order
                 {
                     string target;
                     if (s.Value == null || !relMap.TryGetValue(s.Value, out target)) continue;
-                    var entry = zip.GetEntry("xl/" + target.TrimStart('/'));
+                    var entry = zip.GetEntry(PartName(target));
                     if (entry == null) continue;
                     result.Add(new XlsxSheet { Name = s.Key, Rows = ReadSheet(entry, shared) });
                 }
@@ -46,9 +47,31 @@ namespace Meduit.ShareNormalizer
             return result;
         }
 
-        private static string[] LoadSharedStrings(ZipArchive zip)
+        // A relationship Target is relative to xl/ ("worksheets/sheet1.xml", "../x.xml") or, as
+        // some tools write it (openpyxl and others), an absolute part name ("/xl/worksheets/sheet1.xml").
+        // Before 2026-12-15 an absolute target became "xl/xl/worksheets/..." - every sheet was
+        // skipped and the workbook "loaded" with 0 rows.
+        private static string PartName(string target)
+        {
+            string t = (target ?? "").Replace('\\', '/');
+            if (t.StartsWith("/")) return t.TrimStart('/');
+            var parts = new List<string> { "xl" };
+            foreach (string seg in t.Split('/'))
+            {
+                if (seg.Length == 0 || seg == ".") continue;
+                if (seg == "..") { if (parts.Count > 0) parts.RemoveAt(parts.Count - 1); continue; }
+                parts.Add(seg);
+            }
+            return string.Join("/", parts);
+        }
+
+        private static string[] LoadSharedStrings(ZipArchive zip, Dictionary<string, string> relMap)
         {
             var e = zip.GetEntry("xl/sharedStrings.xml");
+            if (e == null && relMap != null)
+                foreach (string target in relMap.Values)
+                    if (target != null && target.EndsWith("sharedStrings.xml", StringComparison.OrdinalIgnoreCase))
+                    { e = zip.GetEntry(PartName(target)); if (e != null) break; }
             if (e == null) return new string[0];
             XDocument doc;
             using (var st = e.Open()) doc = XDocument.Load(st);

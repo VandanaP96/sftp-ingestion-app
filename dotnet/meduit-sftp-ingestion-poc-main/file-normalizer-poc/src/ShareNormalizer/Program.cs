@@ -1,4 +1,4 @@
-﻿// -----------------------------------------------------------------------------------------------
+// -----------------------------------------------------------------------------------------------
 // Meduit MDM - share file normalizer (POC, Phase 1: input-file discovery + normalization).
 //
 // Crawls a Windows share (the customer's "processed" tree), copies the files it finds into one
@@ -66,6 +66,16 @@ namespace Meduit.ShareNormalizer
             Logger log = null;
             PatternRowLockRegistry lockRegistry = null;
             SingleInstanceGuard instanceGuard = null;
+
+            // The pattern-change window, with made-up clients (2026-12-24) - needs no config, saves nothing.
+            for (int a = 0; a < args.Length; a++)
+            {
+                if (string.Equals(args[a], "--pattern-change-demo", StringComparison.OrdinalIgnoreCase))
+                    return PatternChangeDialog.Demo();
+
+                if (string.Equals(args[a], "--pattern-change-preview", StringComparison.OrdinalIgnoreCase) && a + 1 < args.Length)
+                    return PatternChangeDialog.Preview(args[a + 1]);
+            }
 
             try
             {
@@ -161,6 +171,23 @@ namespace Meduit.ShareNormalizer
                             cfg.DuplicateExtensionPriorityOrder);
 
                     catalog.LockRegistry = lockRegistry;
+
+                    // Archive extraction and password removal (2026-12-15, see ArchiveIntake.cs).
+                    ArchiveMemberRegistry.Current =
+                        ArchiveMemberRegistry.Open(cfg.ResolveArchiveMemberRegistryPath(), log);
+
+                    PasswordClients.Current =
+                        cfg.PasswordRemovalEnabled
+                            ? PasswordClients.Load(cfg.ResolvePasswordClientsPath(), catalog, log)
+                            : null;
+                }
+
+                // What changed in the sources of truth since the last run, and what that does to files
+                // already normalized (2026-12-24, see TruthSources).
+                if (catalog != null)
+                {
+                    try { TruthSources.Report(cfg, log, s_loadedFileListPath ?? ResolveLocalFileListPath(cfg), ConfigPath(args)); }
+                    catch (Exception ex) { log.Log("WARNING : truth-source check failed : " + ex.Message); }
                 }
 
                 // Opt-in, non-destructive-by-default placement audit (2026-08-24, see
@@ -425,6 +452,11 @@ namespace Meduit.ShareNormalizer
                     lockRegistry.Dispose();
                 }
 
+                if (ArchiveMemberRegistry.Current != null)
+                {
+                    ArchiveMemberRegistry.Current.Dispose();
+                }
+
                 if (log != null)
                 {
                     log.Dispose();
@@ -498,6 +530,25 @@ namespace Meduit.ShareNormalizer
             //
             // It runs before the scan so the very same run re-copies and re-registers whatever it
             // removes; a rerun is therefore self-correcting, with no separate mode to remember.
+            // Files already in the tree: remove passwords, extract archives (2026-12-15, see
+            // ContentSweep). Before the reconcile, so it sees the extracted files and the decrypted
+            // content.
+            // A loop-mode process picks up a saved password list on its next pass (2026-12-24).
+            try { PasswordClients.ReloadIfChanged(cfg, catalog, log); }
+            catch (Exception ex) { log.Log("WARNING : could not reload the password list : " + ex.Message); }
+
+            if (catalog != null && (cfg.PasswordRemovalEnabled || cfg.ArchiveExtractionEnabled))
+            {
+                try
+                {
+                    ContentSweep.Run(cfg, log, catalog);
+                }
+                catch (Exception ex)
+                {
+                    log.Log("WARNING : content sweep (passwords / archives already in the tree) failed and was skipped : " + ex);
+                }
+            }
+
             if (cfg.ReconcilePlacementOnRun)
             {
                 try
@@ -626,7 +677,8 @@ namespace Meduit.ShareNormalizer
                     catalog,
                     new Meduit.ShareNormalizer.Snowflake.Helpers.FileValidator(cfg, catalog),
                     removed => scanner.ForgetSourcesOfNormalizedFiles(removed),
-                    clients);
+                    clients,
+                    pruneCopiedHashes: false);
             }
             catch (Exception ex)
             {
@@ -795,6 +847,23 @@ namespace Meduit.ShareNormalizer
                 catalog.ExtensionPriorityOrder = cfg.DuplicateExtensionPriorityOrder;
                 catalog.Logger = log;
 
+                // A workbook that opens but yields no usable row (unreadable sheets, wrong layout,
+                // an empty file) used to be reported as "loaded successfully" and every file was then
+                // judged against an empty list. Treat it like a missing workbook instead (2026-12-15):
+                // the scan files nothing new and the placement reconcile skips, rather than acting on
+                // nothing. The pattern history is not touched either.
+                if (catalog.RowCount == 0)
+                {
+                    log.Log(
+                        string.Format(
+                            "WARNING : FILE_LIST.xlsx was opened but no usable row was read (Systems={0} Clients={1}) : {2} - treated as NOT loaded. Re-save the workbook in Excel and check the sheet names and headers.",
+                            catalog.DirCount,
+                            catalog.ClientCount,
+                            path));
+
+                    return null;
+                }
+
                 log.Log(
                     string.Format(
                         "FILELIST loaded successfully. Systems={0} Clients={1} Rows={2} File='{3}' LastModified={4:yyyy-MM-dd HH:mm:ss}",
@@ -803,6 +872,32 @@ namespace Meduit.ShareNormalizer
                         catalog.RowCount,
                         path,
                         File.GetLastWriteTime(path)));
+
+                // confirmedFilePatterns, then the pattern history (2026-12-15, FilePatternControl.cs) -
+                // in that order, so a confirmed client is recorded with the pattern it really uses.
+                List<string> problems = new List<string>();
+
+                List<FileListCatalog.ConfirmedPattern> confirmed =
+                    FileListCatalog.ParseConfirmedPatterns(cfg.ConfirmedFilePatterns, problems);
+
+                foreach (string problem in problems)
+                    log.Log("WARNING : confirmedFilePatterns - " + problem + "; ignored.");
+
+                if (confirmed.Count > 0)
+                    catalog.ApplyConfirmedPatterns(confirmed, log);
+
+                // A changed client is asked about in a window when a person runs the exe (2026-12-24,
+                // PatternChangeDialog); unattended runs keep "from this month on".
+                catalog.ApplyPatternHistory(
+                    cfg.ResolvePatternHistoryPath(),
+                    cfg.PatternChangeForwardOnly,
+                    DateTime.Now,
+                    log,
+                    changes => PatternChangeDialog.Decide(cfg, log, changes),
+                    cfg.ReviewPatternChanges);
+
+                if (cfg.ReviewPatternChanges && catalog.ForwardOnlyClientCount == 0)
+                    log.Log("PATTERN CHANGE : --review-pattern-changes - no client keeps older patterns for earlier months; nothing to review.");
 
                 return catalog;
             }

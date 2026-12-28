@@ -1,5 +1,6 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Meduit.ShareNormalizer
 {
@@ -569,6 +570,145 @@ public string MinYearFallbackForWeakEnables = "ALL";
 /// only rows nobody has acted on, in organized and quarantine. false = keep them.
 /// </summary>
 public bool ConditionOnlyFileCleanup = true;
+
+/// <summary>
+/// Pattern(s) to use for an enable INSTEAD of its FILE_LIST.xlsx pattern (2026-12-15, see
+/// FilePatternControl.cs). Format: <c>System|Client|Enable=pattern[;pattern]</c>, entries separated by
+/// ','. Such an enable takes only files matching the pattern exactly or scoring at/above
+/// fileEnableMatchThresholdPercent, in every month; its other files are removed from organized and
+/// quarantine with their FILE_BATCH_DETAIL rows (only rows nobody has acted on). Blank = none.
+/// Reported case: <c>MCD3|MBMS|MBMSNB=SDI-MMYY.txt</c>.
+/// </summary>
+public string ConfirmedFilePatterns = "";
+
+/// <summary>
+/// When a client's patterns change in FILE_LIST.xlsx, apply the new patterns only from the month the
+/// change is first seen (2026-12-15). Files in earlier year_month folders keep the patterns that
+/// applied to them and are not removed. Default true. false = a changed pattern applies to every month.
+/// </summary>
+public bool PatternChangeForwardOnly = true;
+
+/// <summary>Where the pattern history is kept. Blank (default) = <c>&lt;OutputRoot&gt;\pattern-history.txt</c>.</summary>
+public string PatternHistoryPath = "";
+
+/// <summary>The pattern history file actually used.</summary>
+public string ResolvePatternHistoryPath()
+{
+    return string.IsNullOrWhiteSpace(PatternHistoryPath)
+        ? System.IO.Path.Combine(OutputRoot ?? "", "pattern-history.txt")
+        : PatternHistoryPath.Trim();
+}
+
+/// <summary>
+/// Takes the files out of an archive (zip / gz / tgz, see <see cref="ArchiveExtensions"/>) and places
+/// only those files in the year_month folder (2026-12-15, see ArchiveExtractor.cs / ArchiveIntake.cs).
+/// An archive is opened only when it matches one of its client's FILE_LIST patterns exactly or at/above
+/// fileEnableMatchThresholdPercent - archives of other clients are skipped as before. An archive still
+/// listed in excludeFilePatterns is never opened. Default true.
+/// </summary>
+public bool ArchiveExtractionEnabled = true;
+
+/// <summary>Archive extensions that are opened. Default <c>.zip,.gz,.tgz</c> (".tar.gz" counts as .gz).</summary>
+public List<string> ArchiveExtensions = new List<string> { ".zip", ".gz", ".tgz" };
+
+/// <summary>Where archives are unpacked while they are processed. Blank (default) = %TEMP%.</summary>
+public string ArchiveTempFolder = "";
+
+/// <summary>
+/// Record of the files taken out of archives. Blank (default) = <c>&lt;OutputRoot&gt;\archive-members.txt</c>.
+/// Also records files whose password was removed, so the scan knows the decrypted copy in the tree is
+/// the same file as the encrypted original on the share.
+/// </summary>
+public string ArchiveMemberRegistryPath = "";
+
+/// <summary>
+/// Removes the "password to open" from Excel files (and opens password-protected zips) of the clients
+/// listed in <see cref="PasswordClientsPath"/> when they are placed in the normalized tree, and from the
+/// files of those clients already in organized/quarantine (2026-12-15, see OfficeDecryptor.cs). Default true.
+/// </summary>
+public bool PasswordRemovalEnabled = true;
+
+/// <summary>
+/// The client password list (Source System, Client Name, Enable, Password, Notes). Blank (default) =
+/// <c>Password_Encrypt_Clients.csv</c> in the same folder as FILE_LIST.xlsx. A relative path is taken
+/// from the exe folder. A missing file just means no passwords.
+/// </summary>
+public string PasswordClientsPath = "";
+
+public string ResolveArchiveMemberRegistryPath()
+{
+    return string.IsNullOrWhiteSpace(ArchiveMemberRegistryPath)
+        ? System.IO.Path.Combine(OutputRoot ?? "", "archive-members.txt")
+        : ArchiveMemberRegistryPath.Trim();
+}
+
+public string ResolvePasswordClientsPath()
+{
+    string path = (PasswordClientsPath ?? "").Trim();
+
+    if (path.Length == 0)
+    {
+        string dir = System.IO.Path.GetDirectoryName(ResolveLocalFileListPath());
+        return System.IO.Path.Combine(dir ?? AppDomain.CurrentDomain.BaseDirectory, "Password_Encrypt_Clients.csv");
+    }
+
+    if (System.IO.Path.IsPathRooted(path))
+        return path;
+
+    return System.IO.Path.GetFullPath(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, path));
+}
+
+/// <summary>
+/// What the password sweep found for each file already in the tree (2026-12-24, see PasswordSweep).
+/// Blank (default) = <c>&lt;OutputRoot&gt;\password-sweep-state.txt</c>. Lets a rerun skip files that
+/// were already checked; a file still locked is retried whenever the password list is saved.
+/// </summary>
+public string PasswordSweepStatePath = "";
+
+/// <summary>
+/// Also reports password-protected Office files of clients that are NOT on the password list
+/// (password_protected_files.csv, nothing is changed) - so a missing row can be added. Default true.
+/// </summary>
+public bool PasswordLockedReportEnabled = true;
+
+/// <summary>
+/// When FILE_LIST.xlsx patterns of a client changed since the last run and the exe is started by a
+/// person (not a scheduled task / service), a window lists every changed client and asks, per client,
+/// whether the new patterns apply to all files or only from this month on (2026-12-24, see
+/// PatternChangeDialog). Unattended runs, and a window left unanswered, use the safe choice
+/// "from this month on". Default true. Only used while patternChangeForwardOnly=true.
+/// </summary>
+public bool PatternChangePrompt = true;
+
+/// <summary>Seconds the pattern-change window waits before it closes on its own. Default 600.</summary>
+public int PatternChangePromptTimeoutSeconds = 600;
+
+/// <summary>
+/// --review-pattern-changes on the command line: the window also lists the clients that kept their
+/// older patterns for earlier months, so an earlier "from this month on" can be changed to "all files".
+/// </summary>
+public bool ReviewPatternChanges = false;
+
+public string ResolvePasswordSweepStatePath()
+{
+    return string.IsNullOrWhiteSpace(PasswordSweepStatePath)
+        ? System.IO.Path.Combine(OutputRoot ?? "", "password-sweep-state.txt")
+        : PasswordSweepStatePath.Trim();
+}
+
+/// <summary>Parses ".zip, .gz;tgz" into lower-case extensions with a leading dot.</summary>
+public static List<string> ParseExtensionList(string value, List<string> fallback)
+{
+    List<string> list = (value ?? "")
+        .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
+        .Select(x => x.Trim().ToLowerInvariant())
+        .Where(x => x.Length > 0)
+        .Select(x => x.StartsWith(".") ? x : "." + x)
+        .Distinct()
+        .ToList();
+
+    return list.Count > 0 ? list : fallback;
+}
 
 private bool _weakEnablesAll = true;
 

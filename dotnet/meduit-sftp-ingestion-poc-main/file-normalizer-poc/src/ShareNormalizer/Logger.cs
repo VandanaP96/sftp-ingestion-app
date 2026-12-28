@@ -62,6 +62,12 @@ namespace Meduit.ShareNormalizer
         public string CurrentLogPath { get; private set; }
 
         /// <summary>
+        /// True = lines go to the log file only, not the console (BulkLoader's per-file naming detail log, which
+        /// would otherwise flood the console with one line per file). Default false: ShareNormalizer is unchanged.
+        /// </summary>
+        public bool FileOnly { get; set; }
+
+        /// <summary>
         /// <paramref name="filePrefix"/> defaults to <see cref="DefaultFilePrefix"/> ("normalize",
         /// producing the original "normalize_ddMMyyyy.log") when null/blank - added 2026-08-22 (see
         /// notes/Config_Driven_Process.txt) so two ShareNormalizer.exe processes can run against the
@@ -230,7 +236,10 @@ namespace Meduit.ShareNormalizer
                 + "  "
                 + msg;
 
-            Console.WriteLine(line);
+            if (!FileOnly)
+            {
+                Console.WriteLine(line);
+            }
 
             // Local copy so a concurrent RolloverIfDateChanged() swap can't hand this call a
             // half-updated field - worst case this line lands in the file that was current at the

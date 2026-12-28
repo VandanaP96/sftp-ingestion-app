@@ -67,6 +67,13 @@ namespace Meduit.ShareNormalizer
         /// files outright on the strength of a sibling row's declaration.
         /// </summary>
         public string EffectiveExtension;
+
+        /// <summary>
+        /// True when this row's pattern comes from confirmedFilePatterns (normalizer.conf), not from
+        /// the workbook (2026-12-15). Such an enable is STRICT: only an exact match or a score at/above
+        /// fileEnableMatchThresholdPercent places a file there - see FileListCatalog.EnforceConfirmed.
+        /// </summary>
+        public bool IsConfirmed;
     }
 
 
@@ -156,7 +163,7 @@ namespace Meduit.ShareNormalizer
     /// what gets returned (and therefore what the normalized output folder is named), never the raw
     /// disk folder name, exactly like the exact-match path.
     /// </summary>
-    internal sealed class FileListCatalog
+    internal sealed partial class FileListCatalog
     {
         /// <summary>
         /// Enables the fuzzy client-folder fallback described in the class remarks. Off by default;
@@ -218,9 +225,29 @@ namespace Meduit.ShareNormalizer
             // need for locking around a lazy-init race under Scanner's parallel folder walk.
             public List<KeyValuePair<string, string>> FuzzyKeys =
                 new List<KeyValuePair<string, string>>();
+
+            /// <summary>
+            /// A copy whose EntriesByClient can be changed without touching this one - for the
+            /// month views of FilePatternControl.cs. Clients and fuzzy keys are the same.
+            /// </summary>
+            public SystemCatalog CloneShallow()
+            {
+                SystemCatalog copy = new SystemCatalog();
+
+                foreach (KeyValuePair<string, string> kv in ClientCanonical)
+                    copy.ClientCanonical[kv.Key] = kv.Value;
+
+                foreach (KeyValuePair<string, List<FileEntry>> kv in EntriesByClient)
+                    copy.EntriesByClient[kv.Key] = kv.Value;
+
+                copy.FuzzyKeys = FuzzyKeys;
+
+                return copy;
+            }
         }
 
-        private readonly Dictionary<string, SystemCatalog> _bySystem =
+        // Not readonly: ForMonth builds views that swap in their own copy (FilePatternControl.cs).
+        private Dictionary<string, SystemCatalog> _bySystem =
             new Dictionary<string, SystemCatalog>(StringComparer.OrdinalIgnoreCase);
 
         // ------------------------------------------------------------------------------------
@@ -685,6 +712,13 @@ namespace Meduit.ShareNormalizer
             foreach (SystemCatalog sc in _bySystem.Values)
             {
                 foreach (List<FileEntry> entries in sc.EntriesByClient.Values)
+                    ComputeEffectiveExtensions(entries);
+            }
+        }
+
+        /// <summary>BuildEffectiveExtensions for one client's rows (also used for rows built later).</summary>
+        private static void ComputeEffectiveExtensions(List<FileEntry> entries)
+        {
                 {
                     // Distinct declared extensions per enable, across all of that enable's rows.
                     Dictionary<string, HashSet<string>> declaredByEnable =
@@ -733,7 +767,6 @@ namespace Meduit.ShareNormalizer
                         }
                     }
                 }
-            }
         }
 
         // See SystemCatalog.FuzzyKeys remarks - single-threaded, run once right after loading.
@@ -1588,14 +1621,15 @@ namespace Meduit.ShareNormalizer
                     entries = own;
             }
 
-            return PatternMatcher.ResolveGated(
-                entries,
-                fileName,
-                FileEnableMatchEnabled,
-                FileEnableMatchThresholdPercent,
-                ExtensionPriorityOrder,
-                registry,
-                folderFileTypeGroup);
+            return EnforceConfirmed(
+                PatternMatcher.ResolveGated(
+                    entries,
+                    fileName,
+                    FileEnableMatchEnabled,
+                    FileEnableMatchThresholdPercent,
+                    ExtensionPriorityOrder,
+                    registry,
+                    folderFileTypeGroup));
         }
 
         private List<FileEntry> PooledEntries(string system, List<string> keys)

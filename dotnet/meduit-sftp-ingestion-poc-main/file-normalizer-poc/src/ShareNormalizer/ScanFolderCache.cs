@@ -278,7 +278,25 @@ namespace Meduit.ShareNormalizer
             // PatternRowLockRegistry accepts every file that qualifies on its own. Folders already
             // cached "done" under the old rules hold exactly the files these changes now place, so
             // they must be walked once more.
-            sb.Append("patternMatchLogicVersion=2026-10-14-enableless;");
+            sb.Append("patternMatchLogicVersion=2026-12-16-rowcontest;");   // extension rule before the score contest; nested older date folders
+
+            // 2026-12-15 (FilePatternControl.cs). Appended only when set away from the default, so
+            // deploying this build alone does not force a full rescan; adding/changing a confirmed
+            // pattern, or turning forward-only off, does (the affected folders hold the files those
+            // settings now place differently).
+            if (!string.IsNullOrWhiteSpace(cfg.ConfirmedFilePatterns))
+                sb.Append("confirmedFilePatterns=").Append(cfg.ConfirmedFilePatterns.Trim()).Append(';');
+
+            if (!cfg.PatternChangeForwardOnly)
+                sb.Append("patternChangeForwardOnly=false;");
+
+            // 2026-12-15 (ArchiveExtractor.cs). Same rule: only when away from the default. Removing
+            // .zip/.gz from excludeFilePatterns already changes "excludePat" above, which is what
+            // makes the folders holding archives get walked again.
+            if (!cfg.ArchiveExtractionEnabled)
+                sb.Append("archiveExtraction=false;");
+            else if (string.Join(",", cfg.ArchiveExtensions) != ".zip,.gz,.tgz")
+                sb.Append("archiveExtensions=").Append(string.Join(",", cfg.ArchiveExtensions)).Append(';');
 
             string fileListPath =
                 cfg.ResolveLocalFileListPath();

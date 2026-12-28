@@ -243,6 +243,12 @@ namespace Meduit.ShareNormalizer
         // code, not a business date (2026-10-14, notes/enableless.md). Without this, a file sitting
         // anywhere in that client's tree with no deeper date folder was dated 2019-01 and dropped as
         // SKIPPED_OLD - or, inside the minYear window, bucketed into the wrong month.
+        //
+        // A date-stamp folder OLDER than a year or date-stamp folder enclosing it is skipped too
+        // (2026-12-16, notes/pass_run): in "...\Processed\2026\012726\101625\<files>" the 2026
+        // year folder and the 012726 business-date folder say when the files were processed, and
+        // "101625" (16 Oct 2025) only names the period inside - Tulane's real 2026 files. The deepest
+        // date used to win, so they were dated 2025 and dropped (the walk even pruned the folder).
         private bool TryResolveDateFolder(string[] dirSegs, out int year, out int month)
         {
             for (int i = dirSegs.Length - 1; i >= 0; i--)
@@ -251,12 +257,45 @@ namespace Meduit.ShareNormalizer
                     continue;
 
                 if (TryDateStampFolder(dirSegs[i], out year, out month))
+                {
+                    if (year < EnclosingDateYear(dirSegs, i))
+                        continue;
+
                     return true;
+                }
             }
 
             year = 0;
             month = 0;
             return false;
+        }
+
+        /// <summary>
+        /// The latest year named by a year folder ("2026") or a date-stamp folder ("012726") among
+        /// <paramref name="dirSegs"/>[0 .. <paramref name="index"/>-1] - the folders ENCLOSING the one
+        /// at <paramref name="index"/>. 0 when none. Workbook-named folders are not dates.
+        /// </summary>
+        public int EnclosingDateYear(string[] dirSegs, int index)
+        {
+            int latest = 0;
+
+            for (int j = 0; j < index && j < dirSegs.Length; j++)
+            {
+                if (IsWorkbookNamedFolder(dirSegs[j]))
+                    continue;
+
+                int y, m;
+                if (TryYearFolder(dirSegs[j], out y) && IsSaneYear(y))
+                {
+                    if (y > latest) latest = y;
+                }
+                else if (TryDateStampFolder(dirSegs[j], out y, out m))
+                {
+                    if (y > latest) latest = y;
+                }
+            }
+
+            return latest;
         }
 
         /// <summary>

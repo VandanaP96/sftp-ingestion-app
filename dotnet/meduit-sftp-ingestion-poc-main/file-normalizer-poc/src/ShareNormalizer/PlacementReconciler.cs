@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
@@ -224,7 +224,8 @@ namespace Meduit.ShareNormalizer
             FileListCatalog catalog,
             FileValidator validator,
             Action<IList<string>> onFilesRemoved = null,
-            ICollection<string> onlyClients = null)
+            ICollection<string> onlyClients = null,
+            bool pruneCopiedHashes = true)
         {
             if (catalog == null)
             {
@@ -248,6 +249,9 @@ namespace Meduit.ShareNormalizer
 
             int checked_ = 0;
             int undecidable = 0;
+
+            System.Threading.Interlocked.Exchange(ref s_beforePatternChange, 0);
+            System.Threading.Interlocked.Exchange(ref s_archiveMembersSkipped, 0);
 
             // Needed for the excludeFilePatterns verdict, and built here rather than passed in so
             // it reads the same config the scan is about to use.
@@ -304,6 +308,19 @@ namespace Meduit.ShareNormalizer
 
             log.Log("Files checked      : " + checked_);
             log.Log("Undecidable        : " + undecidable + " (no confident verdict - left untouched)");
+
+            if (s_archiveMembersSkipped > 0)
+            {
+                log.Log("Archive members    : " + s_archiveMembersSkipped
+                        + " (taken out of an archive - left untouched, see archive-members.txt)");
+            }
+
+            if (s_beforePatternChange > 0)
+            {
+                log.Log("Earlier months     : " + s_beforePatternChange
+                        + " (client's FILE_LIST patterns changed later - left untouched, "
+                        + "patternChangeForwardOnly)");
+            }
 
             if (actedOn > 0)
             {
@@ -412,7 +429,19 @@ namespace Meduit.ShareNormalizer
 
             // Only for DELETED files. A MOVED file is still in the normalized tree, so its hash must
             // stay recorded - pruning it would make Scanner copy a second copy of the same file.
-            PruneCopiedHashes(cfg, deletedHashes, log);
+            //
+            // Not from the end-of-run pass (pruneCopiedHashes=false, 2026-12-15): Scanner still holds
+            // copied-hashes.txt open there, so the rewrite always failed with a "DELETE THIS FILE BY
+            // HAND" warning - wrong advice, since deleting it re-copies the whole share. That pass
+            // only removes superseded condition-only files. Their keys are forgotten through the
+            // Scanner instead (2026-12-16, Scanner.ForgetSourcesOfNormalizedFiles appends "-<key>"
+            // lines to the file it holds open), so a file that a corrected pattern later accepts can
+            // come back; while it is still superseded the scan guard (SKIPPED_WEAK_MATCH) keeps it out.
+            if (pruneCopiedHashes)
+                PruneCopiedHashes(cfg, deletedHashes, log);
+            else if (deletedHashes.Count > 0)
+                log.Log("RECONCILE : " + deletedHashes.Count + " removed file(s) - their copied-hashes.txt "
+                        + "keys are forgotten through the scanner (see the RECONCILE line about sources).");
 
             // A year_month/enable/client folder left holding nothing after a removal is noise in
             // the very list this whole exercise is meant to make trustworthy, so it goes too.
@@ -851,8 +880,12 @@ namespace Meduit.ShareNormalizer
         private static bool UsesUntouchedQuarantineRule(Finding f)
         {
             return f.FromQuarantine &&
-                   (f.Why == Reason.WeakMatchSuperseded || f.Why == Reason.WrongEnable);
+                   (f.Why == Reason.WeakMatchSuperseded || f.Why == Reason.WrongEnable ||
+                    f.Why == Reason.NoPatternMatch);
         }
+
+        // Files the last pass left alone because their client's patterns changed after their month.
+        private static int s_beforePatternChange;
 
         private static bool AnyQuarantineWeak(List<Finding> findings)
         {
@@ -1061,8 +1094,26 @@ namespace Meduit.ShareNormalizer
                 {
                     string yearMonth = Path.GetFileName(monthDir);
 
+                    // The client's FILE_LIST patterns changed after this month: its files here were
+                    // placed by the patterns of their time and are left exactly as they are
+                    // (2026-12-15, patternChangeForwardOnly - see FilePatternControl.cs).
+                    if (catalog.IsBeforePatternChange(system, client, yearMonth))
+                    {
+                        System.Threading.Interlocked.Add(
+                            ref s_beforePatternChange, SafeFilesQuiet(monthDir).Count());
+                        continue;
+                    }
+
                     foreach (string file in SafeFilesQuiet(monthDir))
                     {
+                        // A file taken out of an archive: its name has nothing to do with the
+                        // archive's FILE_LIST pattern, so it is never judged on its own (2026-12-15).
+                        if (IsArchiveMember(system, client, file))
+                        {
+                            System.Threading.Interlocked.Increment(ref s_archiveMembersSkipped);
+                            continue;
+                        }
+
                         string sourcePath = null;
 
                         if (!isQuarantine && sources != null)
@@ -1194,8 +1245,37 @@ namespace Meduit.ShareNormalizer
                     continue;
                 }
 
+                // ...and one renamed since it was placed (an SME rename keeps the content).
+                if (IsArchiveMemberContent(p.Path))
+                {
+                    System.Threading.Interlocked.Increment(ref s_archiveMembersSkipped);
+                    continue;
+                }
+
                 findings.Add(f);
             }
+        }
+
+        private static int s_archiveMembersSkipped;
+
+        private static bool IsArchiveMember(string system, string client, string file)
+        {
+            ArchiveMemberRegistry reg = ArchiveMemberRegistry.Current;
+            if (reg == null || reg.MemberCount == 0) return false;
+            try
+            {
+                long length = new FileInfo(LongPath.ToLongPathSafe(file)).Length;
+                return reg.IsMember(system, client, Path.GetFileName(file), length);
+            }
+            catch { return false; }
+        }
+
+        private static bool IsArchiveMemberContent(string file)
+        {
+            ArchiveMemberRegistry reg = ArchiveMemberRegistry.Current;
+            if (reg == null || reg.MemberCount == 0) return false;
+            try { return reg.IsMemberSha(HashUtil.Sha256File(file)); }
+            catch { return false; }
         }
 
         /// <summary>
@@ -1462,6 +1542,30 @@ namespace Meduit.ShareNormalizer
 
             if (r.NoPatternMatch)
             {
+                // A quarantined file normally waits for its SME rename, whatever its name. In an
+                // enable whose pattern is set in confirmedFilePatterns, a file that does not match it
+                // is not that enable's file at all (2026-12-15, MCD3 / MBMS / MBMSNB) - removed, and
+                // only while its row is untouched (UsesUntouchedQuarantineRule).
+                if (isQuarantine &&
+                    !noEnableLayout &&
+                    catalog.IsConfirmedEnable(system, client, enable))
+                {
+                    return new Finding
+                    {
+                        System = system,
+                        Client = client,
+                        Enable = enable,
+                        YearMonth = yearMonth,
+                        FileName = name,
+                        FullPath = file,
+                        FromQuarantine = true,
+                        Why = Reason.NoPatternMatch,
+                        Detail =
+                            "its name does not match the pattern set for enable '" + enable
+                            + "' in confirmedFilePatterns"
+                    };
+                }
+
                 if (isQuarantine)
                     return Correct;
 

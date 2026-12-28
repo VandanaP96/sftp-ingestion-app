@@ -1,0 +1,250 @@
+###########################################################################################################################
+# bulkloader.conf - the configuration of BulkLoader.exe ONLY.
+#
+# Separate from ShareNormalizer's normalizer.conf: it holds only the keys BulkLoader reads, nothing in it changes how
+# ShareNormalizer runs, and normalizer.conf is never read. At start the log lists every setting used and names any key
+# in this file that BulkLoader ignored.
+#
+# How to use:
+#   1. Copy this file to bulkloader.conf beside BulkLoader.exe (or pass --config <path>).
+#   2. Fill the values marked <...>. Sections 5, 6, 7 and 8 take the SAME values as the server's normalizer.conf.
+#   3. Run:
+#        BulkLoader.exe plan --config E:\BulkLoader\bulkloader.conf
+#            read only: every file in scope, LOAD or why not (plan_report.xlsx)
+#        BulkLoader.exe load --config E:\BulkLoader\bulkloader.conf
+#            dry run: every safety check and the first files each worker would load; nothing is changed
+#        BulkLoader.exe load --config E:\BulkLoader\bulkloader.conf --execute --confirm MEDUIT_MDM
+#            loads every file in scope. To stop safely, create a file named STOP in the run folder.
+#        BulkLoader.exe load --config E:\BulkLoader\bulkloader.conf --execute --confirm MEDUIT_MDM --resume <run folder>
+#            continues a stopped or interrupted load from its checkpoint
+#        BulkLoader.exe recover --config E:\BulkLoader\bulkloader.conf
+#            read only: lists pipeline runs of BulkLoader files that a cut-off pipeline call left half-done
+#        BulkLoader.exe recover --config E:\BulkLoader\bulkloader.conf --execute --confirm MEDUIT_MDM
+#            finishes them with the pipeline's own procedures (merge, DQ gates, close) - never while a load runs
+#
+# Double-click BulkLoader.exe: it loads for real into bulkExpectDatabase - continuing the newest unfinished load (its
+# run folder still has files waiting) or starting a new one - and keeps the window open at the end. A STOP file in the
+# run folder stops it safely; the next double-click continues from there.
+#
+# Format: key=value, one per line; # starts a comment; lists are comma-separated.
+# Secrets: the private key stays a FILE on the server. Never put a key or password in this file.
+###########################################################################################################################
+
+
+# =========================================================================================================================
+# 1. WHICH CLIENTS
+# =========================================================================================================================
+
+# ALL  = every client that has data in MDM AND has every DQ error cleared (see below). bulkScopeFile is then ignored.
+# FILE = the clients listed in bulkScopeFile.
+bulkScope=FILE
+
+# Used only when bulkScope=FILE: an .xlsx or .csv with a client column - 'Client ID' or CLIENT_ID (the onboarded client) -
+# and an optional feed column - 'Enable', FEED_NAME, Feed or FILE_TYPE (the feed loads alone; empty = every feed of the
+# client). Header case, spaces and '_' are ignored; other columns are ignored. A relative path is read from this conf
+# file's folder.
+bulkScopeFile=E:\BulkLoader\Test_BulkLoad_Clients.csv
+
+# What ALL means:
+#   cleared = (default) clients with rows in MDM (MDM_1 tables, by SOURCE_CLIENT) whose newest run of EVERY feed closed
+#             COMPLETE, with DQ results on all 4 layers (LANDING, STAGING, MDM1, RUN), no failing DQ check without an
+#             APPROVED justification and none waiting for approval. eligibility.csv lists every client, Y/N and why not.
+#   every   = every client with files in File Intake.
+bulkAllMeans=cleared
+
+# 0 = load every file in scope. Otherwise at most this many files (whole client-feeds only).
+bulkMaxFiles=0
+
+# true = files File Intake marked "rename required" are planned (they still need the app's rename step: the load lists
+# them for a person). false = left out of the plan.
+bulkIncludeRenameRequired=true
+
+
+# =========================================================================================================================
+# 2. OUTPUT - logs, plan, checkpoint, report
+# =========================================================================================================================
+
+# Each run creates <bulkOutputRoot>\<yyyyMMdd_HHmmss>_<command>\ with:
+#   bulkloader_<ddMMyyyy>.log     the main log: settings, scope, per-client plan lines, every file's steps (READY, BATCH,
+#                                 LOADED with rows and seconds, EXCEPTION, HELD, ROLLED_BACK...), STATUS every half minute,
+#                                 and the path of every output file
+#   naming_detail_<ddMMyyyy>.log  ShareNormalizer's naming and upload lines
+#   eligibility.csv               bulkScope=ALL: every loaded client, eligible Y/N and why not
+#   plan.csv, plan_report.xlsx    the plan: every file in scope, LOAD or why not
+#   load_state.csv                THE CHECKPOINT: every file, its state, run id, rows, seconds and reason; rewritten every
+#                                 few seconds; "--resume <run folder>" continues from it
+#   load_report.xlsx              at the end: Summary, Clients, Files
+#   STOP                          create this file to stop safely (files in flight finish; nothing new starts)
+# Only one load runs at a time on this server (bulkloader.load.lock in this folder is held while it runs).
+bulkOutputRoot=E:\BulkLoader\runs
+
+
+# =========================================================================================================================
+# 3. SAFETY
+# =========================================================================================================================
+
+# The run stops before reading anything when snowflakeDatabase is not this. PROD = MEDUIT_MDM, DEV = MEDUIT_MDM_DEV.
+# (The load also needs --confirm <database> on the command line.)
+bulkExpectDatabase=MEDUIT_MDM
+
+# true = every file is checked to exist at its CURRENT_PATH on this server (keep true on the SFTP server).
+bulkCheckFiles=true
+
+# REQUIRED to load: the person the File Intake approvals are written as (APPROVED_BY / UPDATED_BY), e.g. TANSARI.
+bulkApprovedBy=
+
+# A client with this many failed files IN A ROW is stopped (its other files are not started); the rest go on. A loaded
+# file resets the count. Files that need a person (FOR_A_PERSON: a file issue) are not failures.
+bulkStopClientAfterFailures=3
+
+# After this many failed / rolled back files IN A ROW (any client), nothing new starts (files in flight finish).
+bulkStopAfterFailures=10
+
+# A file the fast path holds with no progress for this many minutes is marked STUCK and left for a person (recover lists
+# it). Files on the exception path or a HITL hold are never marked stuck: they move at the pipeline's pace. A STUCK
+# file does not stop the load; only failed / rolled back files count toward bulkStopAfterFailures.
+bulkStuckMinutes=120
+
+
+# =========================================================================================================================
+# 4. SPEED - parallel workers
+# =========================================================================================================================
+# Each file: approved in File Intake -> its pipeline run registered -> uploaded to the Landing stage (ShareNormalizer's
+# code) -> loaded by the pipeline's own set-based procedure SP_BATCH_PROCESS (land, stage, merge, close, DQ), called at
+# once instead of waiting for the scheduled tasks -> STAGING DQ gate -> archived (ARCHIVE_SWEEP + File Intake COMPLETED).
+#
+# How the work is shared: every worker takes the NEXT client that has files waiting (the client with the most files
+# first, so the biggest client never becomes the tail), loads up to bulkFilesPerClient of its files in ONE pipeline call
+# aimed at that client only, then takes the next client. So up to bulkWorkers clients load at the same time and no worker
+# sits idle while a client has files waiting. Inside a client the files go oldest business date first, one round after
+# the other (a newer file never overtakes an older one), each landed, staged and merged whole under its own run.
+# BulkLoader never cuts a pipeline call short (a cut call strands its files - 2026-12-12).
+#
+# Measured on PROD 2026-12-12 (WH_SA_XSMALL): about 60-90 s of pipeline time per file, so one client loads about
+# 40-60 files an hour, and the whole load takes about as long as its biggest client (its files x ~75 s).
+
+# ---- the lanes engine (default since 2026-12-13) ----------------------------------------------------------------------
+# lanes = one client's files load SIDE BY SIDE through DEX.SP_BULK_PROCESS: up to bulkLandLanes files of a client land at
+#   once, one staging/merge lane per client stages them and merges each feed OLDEST FIRST (keep every row), the DQ gates
+#   run on their own lanes. batch = the earlier engine (SP_BATCH_PROCESS, one file after another per client; days for
+#   BVHS). The load refuses to start when bulkEngine=lanes and DEX.SP_BULK_PROCESS is missing or does not run.
+bulkEngine=lanes
+
+# Files of ONE client landing at the same time (1 to 16).
+bulkLandLanes=4
+
+# Staged files of one feed merged together in one call, oldest first (1 to 100).
+bulkMergeBatch=15
+
+# Lanes running the DQ gates of loaded files while files are still loading (all lanes run them once loading is done).
+bulkDqLanes=3
+
+# Files per client uploaded ahead of the landing lanes (held: nothing in the pipeline takes them until they are landed).
+bulkPrepareAhead=8
+
+# person = a file the fast path cannot load (columns not covered by a confirmed mapping, no single enable, FACS layout not
+#   confirmed, or a file issue such as rows the landing would skip) is backed out cleanly and listed FOR_A_PERSON in the
+#   report and in File Intake (with the reason); its feed goes on.
+# pipeline = hand it to the pipeline's one-at-a-time exception path instead (it queues behind every PROD file).
+bulkExceptionFiles=person
+
+# This many files IN A ROW of one feed needing a person pause that feed (its other files are not started). One odd file
+# never stops a feed or a client.
+bulkFeedPauseAfter=3
+
+# Seconds between two looks at files in the pipeline's own hands while nothing moves (bulkPollSeconds while files move).
+bulkIdlePollSeconds=300
+
+# Lanes (1 to 64) = Snowflake sessions this load uses at once (lanes engine), or clients loading at once (batch engine).
+# 12 is enough for the 19-client load: the biggest client's staging lane is the critical path, not the lane count.
+bulkWorkers=12
+
+# Not used any more (one client per call); kept so an older conf still reads.
+bulkBatchSize=10
+
+# Files of ONE client per pipeline call (1 to 50), oldest business date first. 5 keeps a call at about 5-8 minutes.
+bulkFilesPerClient=5
+
+# The warehouse the load's sessions - and so the pipeline procedures they call - run on. Size it for bulkWorkers
+# concurrent calls (e.g. a MEDIUM, or a multi-cluster warehouse). Empty = snowflakeWarehouse below.
+bulkWarehouse=
+
+# Seconds between two looks at the files the pipeline is still working on (exception path, HITL holds).
+bulkPollSeconds=30
+
+# batch engine only (the lanes engine uses bulkExceptionFiles / bulkFeedPauseAfter): pause (default) = when
+# bulkFeedPauseAfter files IN A ROW of one FEED go to the pipeline's one-at-a-time exception path, that feed's other files
+# are not started (one odd file no longer pauses anything). continue = keep feeding them anyway.
+bulkSlowPathClients=pause
+
+# A worker stops after its pipeline call has failed this many times in a row (minimum 3).
+bulkMaxRetries=3
+
+
+# =========================================================================================================================
+# 4b. COST - credits used by the load, for the business
+# =========================================================================================================================
+# Every bulkCostEveryMinutes the log gets a COST line, cost_log.csv a row per minute, and load_report.xlsx a Cost sheet:
+# credits so far, credits per hour, credits per 1,000 files, and dollars when a price is set.
+#   METERED = Snowflake's own bill for the warehouse (needs MONITOR on it: GRANT MONITOR ON WAREHOUSE <wh> TO ROLE <role>),
+#             with its usual credits per hour over the 24 hours before the load, so the spike shows.
+#   SAMPLED = without MONITOR: running clusters x the size's credits per hour, every minute (approximate).
+# Both are the whole warehouse: other work on it during the load counts too.
+bulkCostEveryMinutes=15
+
+# Price of one credit in USD (from the Snowflake contract). Empty = credits only.
+bulkCreditPriceUsd=
+
+
+# =========================================================================================================================
+# 5. SNOWFLAKE CONNECTION - same values as the server's normalizer.conf
+# =========================================================================================================================
+
+snowflakeAccount=<account>
+snowflakeHost=<account>.snowflakecomputing.com
+snowflakeUser=<service user>
+snowflakeRole=DBO
+snowflakeWarehouse=WH_SA_XSMALL
+snowflakeAuthenticator=SNOWFLAKE_JWT
+snowflakePrivateKeyFile=E:\keys\<key>.p8
+snowflakeDatabase=MEDUIT_MDM
+snowflakeSchema=DEX
+
+
+# =========================================================================================================================
+# 6. STAGE UPLOAD (snow.exe) - same values as the server's normalizer.conf
+# =========================================================================================================================
+
+# ShareNormalizer uploads with the Snowflake CLI; BulkLoader uses the same code, so it needs the same CLI settings.
+snowCliPath=<path to snow.exe, as in normalizer.conf>
+snowConnection=<snow CLI connection name, as in normalizer.conf>
+
+# Retries of a failed upload (as in normalizer.conf). Left out, BulkLoader uses 3 / 2000 / true.
+RetryMaxAttempts=3
+RetryDelayMilliseconds=2000
+RetryUseExponentialBackoff=true
+
+
+# =========================================================================================================================
+# 7. SERVER FOLDERS - REQUIRED, same values as the server's normalizer.conf
+# =========================================================================================================================
+
+# A file's client and feed are read from its path below one of these folders. The run stops when none is set.
+normalizedRoot=E:\Meduit_Normalized\Normalized\organized
+quarantineRoot=E:\Meduit_Normalized\Quarantine
+archiveRoot=E:\Meduit_Normalized\Archive
+archiveRejectRoot=E:\Meduit_Normalized\ArchiveReject
+
+
+# =========================================================================================================================
+# 8. FILE NAMING - same values as the server's normalizer.conf
+# =========================================================================================================================
+
+snowflakeStage=LANDING_STAGE
+systemTokens=MCD1,MCD2,MCD3,BOPC
+stageFolderMappingEnabled=true
+stageFolderMappingMissingAction=Fallback
+stageFolderMappingPath=E:\exe tool\Stage_Upload_exe\stage_folder_mapping.csv
+
+# Planning only (the plan report's lanes column; the load uses bulkWorkers).
+bulkLanes=16

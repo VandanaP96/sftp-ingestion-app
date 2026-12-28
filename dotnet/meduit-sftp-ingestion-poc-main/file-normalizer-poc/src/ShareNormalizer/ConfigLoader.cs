@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -421,6 +421,61 @@ case "conditionOnlyFileCleanup":
     cfg.ConditionOnlyFileCleanup = ParseBool(val, cfg.ConditionOnlyFileCleanup);
     break;
 
+case "confirmedFilePatterns":
+    cfg.ConfirmedFilePatterns = (val ?? "").Trim();
+    break;
+
+case "patternChangeForwardOnly":
+    cfg.PatternChangeForwardOnly = ParseBool(val, cfg.PatternChangeForwardOnly);
+    break;
+
+case "patternHistoryPath":
+    cfg.PatternHistoryPath = val;
+    break;
+
+case "archiveExtractionEnabled":
+    cfg.ArchiveExtractionEnabled = ParseBool(val, cfg.ArchiveExtractionEnabled);
+    break;
+
+case "archiveExtensions":
+    cfg.ArchiveExtensions = Config.ParseExtensionList(val, cfg.ArchiveExtensions);
+    break;
+
+case "archiveTempFolder":
+    cfg.ArchiveTempFolder = (val ?? "").Trim();
+    break;
+
+case "archiveMemberRegistryPath":
+    cfg.ArchiveMemberRegistryPath = (val ?? "").Trim();
+    break;
+
+case "passwordRemovalEnabled":
+    cfg.PasswordRemovalEnabled = ParseBool(val, cfg.PasswordRemovalEnabled);
+    break;
+
+case "passwordClientsPath":
+    cfg.PasswordClientsPath = (val ?? "").Trim();
+    break;
+
+case "passwordSweepStatePath":
+    cfg.PasswordSweepStatePath = (val ?? "").Trim();
+    break;
+
+case "passwordLockedReportEnabled":
+    cfg.PasswordLockedReportEnabled = ParseBool(val, cfg.PasswordLockedReportEnabled);
+    break;
+
+case "patternChangePrompt":
+    cfg.PatternChangePrompt = ParseBool(val, cfg.PatternChangePrompt);
+    break;
+
+case "patternChangePromptTimeoutSeconds":
+    {
+        int secs;
+        if (int.TryParse((val ?? "").Trim(), out secs) && secs > 0) cfg.PatternChangePromptTimeoutSeconds = secs;
+    }
+    break;
+
 case "logFolder":
     cfg.LogFolder = val;
     break;
@@ -500,6 +555,7 @@ case "orphanFolderRowCleanupOnRun":
             string rp = GetArg(args, "--run-process"); if (rp != null) cfg.RunProcess = rp;
             string lfn = GetArg(args, "--log-file-name"); if (lfn != null) cfg.LogFileName = lfn;
             if (HasFlag(args, "--dry-run")) cfg.DryRun = true;
+            if (HasFlag(args, "--review-pattern-changes")) cfg.ReviewPatternChanges = true;
             if (HasFlag(args, "--input-only")) cfg.InputCandidatesOnly = true;
         }
 

@@ -41,5 +41,16 @@ namespace Meduit.ShareNormalizer.Snowflake.Models
             get;
             set;
         }
+
+        /// <summary>
+        /// The business date to stamp in the stage file name instead of the one read from the name. Set only by
+        /// BulkLoader for a rename-required file (first day of its year_month folder, decision D5 2026-12-09); null
+        /// everywhere else, where the name is built exactly as before.
+        /// </summary>
+        public System.DateTime? BusinessDateOverride
+        {
+            get;
+            set;
+        }
     }
 }

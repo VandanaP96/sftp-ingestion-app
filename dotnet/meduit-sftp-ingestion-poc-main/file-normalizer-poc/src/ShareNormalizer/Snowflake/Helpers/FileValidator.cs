@@ -96,6 +96,12 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
                     maxYear,
                     out pattern);
 
+            // A file that matches its enable's CONFIRMED pattern (confirmedFilePatterns) carries the
+            // date that pattern's own mask says - e.g. "SDI-MMYY.txt" reads "SDI-1225.TXT" as
+            // December 2025, which the generic reader above cannot (2026-12-15). Same year window.
+            if (!hasDate)
+                hasDate = ConfirmedPatternDate(file, minYear, maxYear, out pattern);
+
             if (!hasDate)
             {
                 result.IsValid = false;
@@ -142,6 +148,27 @@ namespace Meduit.ShareNormalizer.Snowflake.Helpers
         /// PlacementVerifier does - the catalog resolves a client from any path segment, so the
         /// client folder name alone is the correct thing to pass.
         /// </summary>
+        private bool ConfirmedPatternDate(FileInfo file, int minYear, int maxYear, out string pattern)
+        {
+            pattern = "";
+
+            if (_catalog == null)
+                return false;
+
+            try
+            {
+                string system;
+                string client;
+
+                return TrySplitNormalizedPath(file.FullName, out system, out client) &&
+                       _catalog.TryGetConfirmedPatternDate(system, client, file.Name, minYear, maxYear, out pattern);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private bool ExtensionExpectedByWorkbook(FileInfo file)
         {
             if (_catalog == null)

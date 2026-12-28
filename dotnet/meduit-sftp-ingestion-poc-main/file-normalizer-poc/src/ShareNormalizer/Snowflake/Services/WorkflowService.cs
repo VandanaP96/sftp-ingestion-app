@@ -42,6 +42,8 @@ private readonly StageUploadService _stageUploadService;
 
         private readonly ArchiveCompletedService _archiveCompletedService;
 
+        private readonly PipelineResultAuditService _pipelineResultAuditService;
+
         private readonly RevokedFileRestoreService _revokedFileRestoreService;
 
         private readonly ApplicationLifetime _lifetime;
@@ -250,6 +252,11 @@ private readonly StageUploadService _stageUploadService;
 
                 _logger.Log("ArchiveCompletedService created.");
 
+                _pipelineResultAuditService =
+                    new PipelineResultAuditService(
+                        config,
+                        logger);
+
                 _logger.Log("Creating RejectedFileArchiveService...");
 
                 _rejectedFileArchiveService =
@@ -415,6 +422,17 @@ private readonly StageUploadService _stageUploadService;
                     return;
                 }
 
+                // 2026-12-28: copy each failed/quarantined run's end into its file's own log while the run still exists,
+                // so a later purge/reset (which deletes the run and its audit rows) cannot leave a FAILED file unexplained.
+                RunService(
+                    "Pipeline Result Audit",
+                    RunPipelineResultAudit);
+
+                if (_lifetime.IsShutdownRequested)
+                {
+                    return;
+                }
+
                 RunService(
                     "Reject Archive",
                     RunRejectedFileArchive);
@@ -526,6 +544,11 @@ private void RunStageUpload()
 private void RunArchiveCompleted()
 {
     _archiveCompletedService.Execute();
+}
+
+private void RunPipelineResultAudit()
+{
+    _pipelineResultAuditService.Execute();
 }
 
 private void RunRejectedFileArchive()

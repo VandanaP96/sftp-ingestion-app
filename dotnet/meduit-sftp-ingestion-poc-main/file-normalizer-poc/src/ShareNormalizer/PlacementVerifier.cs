@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -102,11 +102,26 @@ namespace Meduit.ShareNormalizer
                         {
                             string yearMonth = Path.GetFileName(monthDir);
 
+                            // Placed under the patterns this client had before a FILE_LIST change -
+                            // left as it is (2026-12-15, patternChangeForwardOnly).
+                            if (catalog.IsBeforePatternChange(system, client, yearMonth))
+                                continue;
+
                             foreach (string file in SafeFiles(monthDir, log))
                             {
-                                filesChecked++;
-
                                 string name = Path.GetFileName(file);
+
+                                // Taken out of an archive - judged by the archive, not by its own name (2026-12-15).
+                                ArchiveMemberRegistry members = ArchiveMemberRegistry.Current;
+                                if (members != null && members.MemberCount > 0)
+                                {
+                                    long len = -1;
+                                    try { len = new FileInfo(LongPath.ToLongPathSafe(file)).Length; } catch { }
+                                    if (members.IsMember(system, client, name, len))
+                                        continue;
+                                }
+
+                                filesChecked++;
 
                                 EnableResolution r;
 

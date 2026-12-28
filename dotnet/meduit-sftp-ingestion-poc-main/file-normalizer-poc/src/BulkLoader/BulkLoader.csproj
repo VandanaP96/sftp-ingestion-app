@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- BulkLoader: bulk historical load of File Intake files into MDM (docs/specs/BULK_HISTORICAL_LOAD.md in the
+       pipeline repo, approved 2026-12-09). Runs on the SFTP server beside ShareNormalizer and plans / stages files
+       with ShareNormalizer's own naming and routing code (project reference, InternalsVisibleTo). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <RootNamespace>Meduit.BulkLoader</RootNamespace>
+    <AssemblyName>BulkLoader</AssemblyName>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+    <Nullable>disable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ShareNormalizer\ShareNormalizer.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Snowflake.Data">
+      <HintPath>..\..\packages\Snowflake.Data.2.1.5\lib\net472\Snowflake.Data.dll</HintPath>
+    </Reference>
+    <Reference Include="System.Data" />
+    <Reference Include="System.IO.Compression" />
+  </ItemGroup>
+
+  <!-- Run with exactly ShareNormalizer's runtime: its dependency DLLs (Snowflake.Data's log4net, Newtonsoft, BouncyCastle...)
+       and its .config (binding redirects, long-path switches), copied from its own build output. -->
+  <Target Name="CopyNormalizerRuntime" AfterTargets="Build">
+    <ItemGroup>
+      <NormalizerDlls Include="..\ShareNormalizer\bin\$(Configuration)\*.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(NormalizerDlls)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\ShareNormalizer\bin\$(Configuration)\ShareNormalizer.exe.config" DestinationFiles="$(OutDir)BulkLoader.exe.config" />
+    <!-- BulkLoader's own config template ships beside the exe (copy it to bulkloader.conf and fill it). -->
+    <Copy SourceFiles="bulkloader.conf.sample" DestinationFolder="$(OutDir)" />
+  </Target>
+
+</Project>
